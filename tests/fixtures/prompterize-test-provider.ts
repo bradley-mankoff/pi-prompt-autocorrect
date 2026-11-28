@@ -9,7 +9,11 @@
  * placeholders, sets one of two other Fixer replies instead:
  *
  * - PROMPTERIZE_TEST_FIX_SUBSTITUTIONS, a JSON list of from/to pairs: the model applies them
- *   to the prompt it received, as a model that fixed those typos would.
+ *   to the prompt it received, as a model that fixed those typos would, and lists them as
+ *   its changes.
+ * - PROMPTERIZE_TEST_FIX_UNREPORTED, a JSON list of from/to pairs: the model applies them to
+ *   the prompt it received and lists no change, as the model did in the logged
+ *   pi-quote-clipboard cases, where it dropped a label line and reported nothing.
  * - PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION, one of "drop", "change", "duplicate" or
  *   "add": the model mishandles the first placeholder, as a model ignoring its instructions
  *   would, so a test can see the extension reject the reply.
@@ -61,6 +65,7 @@ const setting = (name: string, fallback: string): string => process.env[name] ??
 const mainReply = (): string => setting("PROMPTERIZE_TEST_REPLY", "answered");
 const fixReply = (): string => setting("PROMPTERIZE_TEST_FIX", '{"text":"fixed","changes":[]}');
 const fixSubstitutions = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_SUBSTITUTIONS;
+const fixUnreported = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_UNREPORTED;
 const fixPlaceholderMutation = (): PlaceholderMutation | undefined =>
 	placeholderMutation(process.env.PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION);
 const fixDelay = (): number => Number(process.env.PROMPTERIZE_TEST_FIX_DELAY_MS ?? "0");
@@ -81,14 +86,24 @@ function fixReplyFor(prompt: string): string {
 	const substitutions = fixSubstitutions();
 	if (substitutions !== undefined) {
 		const pairs = JSON.parse(substitutions) as { from: string; to: string }[];
-		const text = pairs.reduce((current, { from, to }) => current.split(from).join(to), prompt);
+		const text = applyPairs(prompt, pairs);
 		return JSON.stringify({ text, changes: pairs });
+	}
+	const unreported = fixUnreported();
+	if (unreported !== undefined) {
+		const pairs = JSON.parse(unreported) as { from: string; to: string }[];
+		return JSON.stringify({ text: applyPairs(prompt, pairs), changes: [] });
 	}
 	const mutation = fixPlaceholderMutation();
 	if (mutation !== undefined) {
 		return JSON.stringify({ text: mutatePlaceholder(prompt, mutation), changes: [] });
 	}
 	return fixReply();
+}
+
+/** Apply each from/to pair to the prompt in order, once per pair, as the model would. */
+function applyPairs(prompt: string, pairs: { from: string; to: string }[]): string {
+	return pairs.reduce((current, { from, to }) => current.split(from).join(to), prompt);
 }
 
 /** A reply that mishandles the first placeholder, as a model that ignored its guard would. */
