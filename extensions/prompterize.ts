@@ -17,7 +17,9 @@
  * code span, blockquote line, URL and @ reference is swapped for a random placeholder before the
  * model call, and put back byte for byte after it. A reply that mishandles a placeholder is
  * rejected by a plain string comparison, and the prompt goes on as typed with the run logged as
- * an error.
+ * an error. The reply's text must also match its own changes list: the prompt with each listed
+ * fix applied once, in order, and each possibly hint added after its word. Anything else, even an
+ * unreported whitespace change, is rejected the same way.
  *
  * While the Fixer's model runs, pi's status line shows "fixing prompt…", and Esc aborts the call.
  * The prompt then goes on as typed and the Correction log records the run as cancelled with the
@@ -172,10 +174,10 @@ Rules:
 - Keep the user's meaning, language, punctuation, capitalisation and layout as they are apart from the typos.
 - Text in a placeholder such as ⟦prompterize:...⟧ was written or chosen by the user on purpose. Copy each placeholder exactly once, exactly as it is, and add no placeholder of your own.
 - Some real names from the repo may be listed below, each beside a word that is close to it. When one of them is clearly the name the user meant, replace the word with that real name.
-- When no given real name is a confident match for a word, keep the word exactly as typed and add a possibly hint right after it, naming the close real names: "(possibly A or B)". Use the word "possibly" and never "likely".
+- When no given real name is a confident match for a word, keep the word exactly as typed and add a possibly hint right after it, with one space before the hint, naming the close real names: "(possibly A or B)". Use the word "possibly" and never "likely".
 - Reply with JSON only, with no code fence and no explanation, in exactly this shape:
 {"text":"<the prompt with its typos fixed>","changes":[{"from":"<the text as typed>","to":"<the text after fixing>"},{"word":"<the word as typed>","possibly":["<real name>"]}]}
-- The changes list holds one entry for each fix, with the original and the fixed word or phrase. A possibly hint gets its own entry, with the word as typed and the real names close to it.`;
+- The changes list holds one entry for each fix, in the order the fixes appear in the prompt, with the original and the fixed word or phrase. When the same typo appears more than once, list it once for each place. A possibly hint gets its own entry, with the word as typed and the real names close to it.`;
 
 /**
  * The real names the Fixer's model is given, each beside the typed word it is close to, or nothing
@@ -481,6 +483,48 @@ function checkPlaceholders(reply: string, spans: ProtectedSpan[]): void {
 	}
 }
 
+/**
+ * Check the Fixer's reply against its own changes list: the reply must be the request text with
+ * each listed typo fix applied once, in order, and each possibly hint added after its word. Any
+ * other difference, even a whitespace change, is unreported, and a reply that changes unreported
+ * text is rejected so the Boss's words reach the main agent as typed.
+ */
+function checkChanges(request: string, reply: string, changes: FixerChange[]): void {
+	let expected = request;
+	for (const change of changes) {
+		if ("from" in change) {
+			const at = expected.indexOf(change.from);
+			if (at < 0) throw new Error(`the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`);
+			expected = expected.slice(0, at) + change.to + expected.slice(at + change.from.length);
+			continue;
+		}
+		const at = expected.indexOf(change.word);
+		if (at < 0) throw new Error(`the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`);
+		const hint = ` (possibly ${change.possibly.join(" or ")})`;
+		expected = expected.slice(0, at + change.word.length) + hint + expected.slice(at + change.word.length);
+	}
+	if (reply === expected) return;
+	const { at, expected: missing, reply: extra } = firstDifference(expected, reply);
+	throw new Error(
+		`the Fixer's reply changes text its changes list does not name: at character ${at} the prompt, with its changes applied, has ${JSON.stringify(missing)} where the reply has ${JSON.stringify(extra)}`,
+	);
+}
+
+/** The first stretch at which two texts differ, ignoring their common start and end. */
+function firstDifference(expected: string, reply: string): { at: number; expected: string; reply: string } {
+	let start = 0;
+	while (start < expected.length && start < reply.length && expected[start] === reply[start]) start += 1;
+	let end = 0;
+	while (
+		end < expected.length - start &&
+		end < reply.length - start &&
+		expected[expected.length - 1 - end] === reply[reply.length - 1 - end]
+	) {
+		end += 1;
+	}
+	return { at: start, expected: expected.slice(start, expected.length - end), reply: reply.slice(start, reply.length - end) };
+}
+
 /** Put each protected span back in place of its placeholder. */
 function restoreSpans(text: string, spans: ProtectedSpan[]): string {
 	return spans.reduce((restored, { placeholder, span }) => restored.split(placeholder).join(span), text);
@@ -578,6 +622,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		if (reply.stopReason !== "stop") throw new Error(reply.errorMessage ?? `the Fixer stopped with ${reply.stopReason}`);
 		const parsed = parseReply(textOf(reply));
 		checkPlaceholders(parsed.text, protectedPrompt.spans);
+		checkChanges(protectedPrompt.text, parsed.text, parsed.changes);
 		const fixed = restoreSpans(parsed.text, protectedPrompt.spans);
 		return runEnded(started, {
 			outcome: fixed === prompt ? "unchanged" : "fixed",

@@ -34,6 +34,21 @@ const fixtureSource = (name: string): string => readFileSync(join(harvestFixture
 /** The pi session id every test runs under, so a Correction log record's sessionId has a known value. */
 const SESSION_ID = "prompterize-test-session";
 
+/** The two typo fixes that turn "pleas fix teh parser" into "Please fix the parser". */
+const parserFixes = [
+	{ from: "pleas", to: "Please" },
+	{ from: "teh", to: "the" },
+];
+
+/** The three typo fixes that turn "pleas fix teh bug in teh parser" into "Please fix the bug in the parser", listing "teh" once for each place it appears. */
+const bugFixes = [...parserFixes, { from: "teh", to: "the" }];
+
+/**
+ * No typo fixes: the test provider's Fixer model given an empty list echoes the prompt it received
+ * and reports no change, so a test that is not about a fix passes the prompt through untouched.
+ */
+const noSubstitutions = "[]";
+
 /**
  * The pi arguments both session modes share: no discovery, the extension, the test provider, and
  * a session id the test knows.
@@ -328,18 +343,28 @@ const fixerRecords = (path: string): FixerRecord[] =>
 const questionRoundRecords = (path: string): QuestionRoundRecord[] =>
 	correctionRecords(path).filter((record): record is QuestionRoundRecord => "questions" in record);
 
+/**
+ * Check that the Fixer's reply was rejected as an unreported rewrite: the main model received the
+ * prompt unchanged, and the one Fixer record says the changes list did not name the change, quoting
+ * the unreported text that `named` matches.
+ */
+function assertRejectedAsUnreported(workspace: Workspace, received: string, named: RegExp): void {
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), received, "the main model received the prompt unchanged");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the rejected run was logged");
+	assert.equal(records[0].outcome, "error", "a reply that rewrites unlisted text is an error outcome");
+	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
+	assert.match(records[0].error ?? "", named, "the record quotes the unreported change");
+}
+
 test("a typed prompt with typos reaches the main model as the Fixer's fixed text, with no note of what changed", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
-	const fixed = "Please fix the bug in the parser.";
+	const fixed = "Please fix the bug in the parser";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({
-			text: fixed,
-			changes: [
-				{ from: "pleas", to: "Please" },
-				{ from: "teh", to: "the" },
-			],
-		}),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -353,7 +378,7 @@ test("a typed prompt with typos reaches the main model as the Fixer's fixed text
 test("a typed prompt carries the Clarity note, which tells the main agent when to act and when to ask", () => {
 	const workspace = makeWorkspace();
 	const run = runPi(workspace, "pleas fix teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
@@ -376,7 +401,7 @@ test("a typed prompt starting with * reaches the main model with the * stripped 
 	const workspace = makeWorkspace();
 	const typed = "*pleas fix teh bug in teh parser";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
@@ -443,7 +468,7 @@ test("when the Fixer's model call fails, the prompt reaches the main model uncha
 test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default", () => {
 	const workspace = makeWorkspace();
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -455,7 +480,7 @@ test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default"
 test("the Fixer's model call carries the pi session's id, which opencode's providers need to route it", () => {
 	const workspace = makeWorkspace();
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -467,7 +492,7 @@ test("the Fixer's model and thinking level come from the prompterize settings", 
 	const settings = { prompterize: { fixer: { model: "opencode-go/flash", thinkingLevel: "high" } } };
 	const workspace = makeWorkspace({ settings });
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -481,7 +506,7 @@ test("turning the Fixer off sends typed prompts to the main model unchanged, wit
 	const workspace = makeWorkspace({ settings });
 	const typed = "pleas fix teh bug in teh parser";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
@@ -495,9 +520,9 @@ test("turning the Clarity note off leaves the Fixer fixing typed prompts", () =>
 	const settings = { prompterize: { clarity: { enabled: false } } };
 	const workspace = makeWorkspace({ settings });
 	const typed = "pleas fix teh bug in teh parser";
-	const fixed = "Please fix the bug in the parser.";
+	const fixed = "Please fix the bug in the parser";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 1, "the Fixer still ran");
@@ -510,7 +535,7 @@ test("turning the Clarity note off leaves the Fixer fixing typed prompts", () =>
 test("the Fixer's instructions tell its model to fix typos and change nothing else", () => {
 	const workspace = makeWorkspace();
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -575,14 +600,10 @@ test("code fences, inline code, blockquote lines, URLs and @ references reach th
 test("a fixed prompt appends one Fixer record to the Correction log under XDG_DATA_HOME", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
-	const fixed = "Please fix the bug in the parser.";
-	const changes = [
-		{ from: "pleas", to: "Please" },
-		{ from: "teh", to: "the" },
-	];
+	const fixed = "Please fix the bug in the parser";
 	const before = Date.now();
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 		PROMPTERIZE_TEST_FIX_DELAY_MS: "50",
 	});
 	const after = Date.now();
@@ -593,7 +614,7 @@ test("a fixed prompt appends one Fixer record to the Correction log under XDG_DA
 	assert.equal(record.outcome, "fixed");
 	assert.equal(record.original, typed, "the text as the Boss typed it");
 	assert.equal(record.fixed, fixed, "the text the main model received");
-	assert.deepEqual(record.changes, changes, "each change the Fixer made, as a from/to pair");
+	assert.deepEqual(record.changes, bugFixes, "each change the Fixer made, as a from/to pair");
 	assert.equal(record.sessionId, SESSION_ID);
 	assert.equal(record.repoPath, workspace.repo.path);
 	assert.equal(record.remote, workspace.repo.remote);
@@ -629,11 +650,11 @@ test("a prompt the Fixer left as it was is logged with outcome unchanged", () =>
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {
 	const workspace = makeWorkspace();
 	const first = runPi(workspace, "pleas fix teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
 	assert.equal(first.status, 0, first.stderr);
 	const second = runPi(workspace, "pleas fix teh reader", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the reader.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the reader", changes: parserFixes }),
 	});
 	assert.equal(second.status, 0, second.stderr);
 	const records = fixerRecords(correctionLog(workspace));
@@ -657,7 +678,7 @@ test("the Correction log falls back to ~/.local/share when XDG_DATA_HOME is unse
 	const workspace = makeWorkspace();
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		XDG_DATA_HOME: undefined,
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(join(workspace.home, ".local", "share", "pi-prompterize", "corrections.jsonl"));
@@ -668,11 +689,11 @@ test("the Correction log falls back to ~/.local/share when XDG_DATA_HOME is unse
 test("a skipped prompt and a slash command are not logged", () => {
 	const workspace = makeWorkspace();
 	const skipped = runPi(workspace, "*pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
 	assert.equal(skipped.status, 0, skipped.stderr);
 	const command = runPi(workspace, "/model prompterize-test/main", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
 	assert.equal(command.status, 0, command.stderr);
 	assert.equal(existsSync(correctionLog(workspace)), false, "neither prompt wrote a Fixer record");
@@ -680,9 +701,9 @@ test("a skipped prompt and a slash command are not logged", () => {
 
 test("a repo with no git remote logs the remote as empty and lets the fixed prompt through", () => {
 	const workspace = makeWorkspace({ remote: null });
-	const fixed = "Please fix the bug in the parser.";
+	const fixed = "Please fix the bug in the parser";
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
@@ -697,10 +718,10 @@ test("a Correction log that cannot be written leaves the prompt to go on", () =>
 	const workspace = makeWorkspace();
 	const blocked = join(workspace.dir, "blocked-data-home");
 	writeFileSync(blocked, "a file where the data home's folder should be\n");
-	const fixed = "Please fix the bug in the parser.";
+	const fixed = "Please fix the bug in the parser";
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		XDG_DATA_HOME: blocked,
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(existsSync(join(blocked, "pi-prompterize")), false, "the log could not be written");
@@ -765,6 +786,109 @@ for (const { mutation, verb } of placeholderMishandlings) {
 		assert.match(records[0].error ?? "", /placeholder/i, "the record says a placeholder was mishandled");
 	});
 }
+
+/**
+ * The pi-quote-clipboard cases, replayed from the Correction log as the Bead records them. Each
+ * prompt is what the extension built: a "Responding to:" label, one or more quoted lines, then a
+ * "My response:" line. The model behind each case returned the text with label lines gone, or
+ * unchanged, and always with an empty changes list; the extension must prefer the Boss's text
+ * over any reply that rewrote it.
+ */
+
+/** Correction log record e8a09604: the model dropped "My response:" and reported no change. */
+const quoteWithEmptyResponse = ['Responding to:', '> "your comment no"', '', 'My response:'].join("\n");
+
+/** Correction log record 125a8cd2: the model returned the quote as it received it. */
+const quoteWithTypedResponse = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: testing'].join("\n");
+
+/** Correction log record 94ff8775: the model dropped the leading "Responding to:" line. */
+const quoteWithLongReply = `Responding to:
+> "your comment no longer renders as part of the quote. The changes are not committed yet. Run /reload in pi
+>  to pick up the fix, since pi loads this extension straight from this folder.
+>
+>  Cause: there was no blank line between the quote and the My response: line.
+>
+>  The fix is one line in lib/quote.ts, plus a new test and updated docs.
+>
+>  Should I commit and push to github.com/bradley-mankoff/pi-quote-clipboard? The work Mac would then get the fix with pi
+>  update.
+>
+>  Reloaded keybindings, extensions, skills, prompts, themes, and context files
+>
+>
+>  Responding to:"
+
+My response:`;
+
+test("a reply that drops a pi-quote-clipboard line its changes list does not name is rejected, so the prompt reaches the main model as built", () => {
+	const workspace = makeWorkspace();
+	const run = runPi(workspace, quoteWithEmptyResponse, {
+		// The logged model's rewrite: the blank line and the "My response:" label it dropped.
+		PROMPTERIZE_TEST_FIX_UNREPORTED: JSON.stringify([{ from: "\n\nMy response:", to: "" }]),
+	});
+	assert.equal(run.status, 0, run.stderr);
+	assertRejectedAsUnreported(workspace, quoteWithEmptyResponse, /My response:/);
+});
+
+test("a reply that drops the Responding to: label from a long pi-quote-clipboard prompt is rejected the same way", () => {
+	const workspace = makeWorkspace();
+	const run = runPi(workspace, quoteWithLongReply, {
+		// The logged model's rewrite: the label before the quote and the response label after it.
+		PROMPTERIZE_TEST_FIX_UNREPORTED: JSON.stringify([
+			{ from: "Responding to:\n", to: "" },
+			{ from: "\n\nMy response:", to: "" },
+		]),
+	});
+	assert.equal(run.status, 0, run.stderr);
+	assertRejectedAsUnreported(workspace, quoteWithLongReply, /Responding to:/);
+});
+
+test("a pi-quote-clipboard prompt the Fixer returns unchanged reaches the main model as built and is logged unchanged", () => {
+	const workspace = makeWorkspace();
+	const run = runPi(workspace, quoteWithTypedResponse, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions });
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), quoteWithTypedResponse, "the main model received the prompt exactly as pi-quote-clipboard built it");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "unchanged", "a reply that changes nothing is logged unchanged");
+	assert.equal(records[0].fixed, quoteWithTypedResponse, "the log holds the text the main model received");
+});
+
+test("a pi-quote-clipboard prompt with a reply typed after My response: is fixed when its changes list names each fix", () => {
+	const workspace = makeWorkspace();
+	const typed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: pleas fix teh parser'].join("\n");
+	const fixed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: Please fix the parser'].join("\n");
+	const run = runPi(workspace, typed, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify(parserFixes) });
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), fixed, "the main model received the quote and the typed reply with both typos fixed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the fixed run was logged");
+	assert.equal(records[0].outcome, "fixed", "a reply whose text matches its changes list is accepted");
+});
+
+test("a reply that deletes a line its changes list does not name is rejected, so the prompt reaches the main model as typed", () => {
+	const workspace = makeWorkspace();
+	const typed = "pleas fix teh parser\nand keep the reader";
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
+	});
+	assert.equal(run.status, 0, run.stderr);
+	assertRejectedAsUnreported(workspace, typed, /and keep the reader/);
+});
+
+test("a reply whose only difference is an unlisted whitespace change is rejected, so the prompt reaches the main model as typed", () => {
+	const workspace = makeWorkspace();
+	const typed = "pleas fix teh parser";
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix  teh parser", changes: [] }),
+	});
+	assert.equal(run.status, 0, run.stderr);
+	assertRejectedAsUnreported(workspace, typed, /where the reply has " "/);
+});
 
 /**
  * The real-name tests: the same pi session seam, in a repo whose tracked files are the real names
@@ -976,7 +1100,13 @@ test("a symbol declared in a tracked file is offered to the Fixer's model, and t
 	const typed = "pleas fix the getuserbyid call";
 	const fixed = "Please fix the getUserById call";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "getuserbyid", to: "getUserById" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: fixed,
+			changes: [
+				{ from: "pleas", to: "Please" },
+				{ from: "getuserbyid", to: "getUserById" },
+			],
+		}),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -1133,7 +1263,13 @@ test("a harvest that cannot run falls back to git's tracked paths, and the fixed
 	writeFileSync(join(workspace.bin, "rg"), "#!/nonexistent/rg\n", { mode: 0o755 });
 	const fixed = "Please fix the auth-session.ts check";
 	const run = runPi(workspace, "pleas fix the authsesion check", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: fixed,
+			changes: [
+				{ from: "pleas", to: "Please" },
+				{ from: "authsesion", to: "auth-session.ts" },
+			],
+		}),
 	});
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
@@ -1383,7 +1519,7 @@ test("pi shows the fixing prompt… status while the Fixer's model call runs and
 	const workspace = makeWorkspace();
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "150",
 		},
 		duringFixer: (running) => {
@@ -1423,7 +1559,7 @@ test("pi clears the fixing prompt… status when Esc cancels the Fixer's model c
 	const workspace = makeWorkspace();
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "2000",
 		},
 		duringFixer: (running) => {
@@ -1439,7 +1575,7 @@ test("Esc during the Fixer's model call sends the original prompt to the main mo
 	const typed = "pleas fix teh bug in teh parser";
 	await runInteractiveSession(workspace, typed, {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser.", changes: [] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "2000",
 		},
 		duringFixer: async (running) => {
@@ -1462,10 +1598,10 @@ test("Esc during the Fixer's model call sends the original prompt to the main mo
 
 test("a Fixer call longer than three seconds is still waited for, and its fix reaches the main model", async () => {
 	const workspace = makeWorkspace();
-	const fixed = "Please fix the bug in the parser.";
+	const fixed = "Please fix the bug in the parser";
 	await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "3200",
 		},
 	});
@@ -1537,7 +1673,7 @@ test("a Question round in the agent's reply followed by the Boss's next typed pr
 	const typed = "fix the parser";
 	const answers = "yes";
 	await runInteractiveSession(workspace, [typed, answers], {
-		env: { PROMPTERIZE_TEST_REPLY: questionRoundReply },
+		env: { PROMPTERIZE_TEST_REPLY: questionRoundReply, PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
 	const rounds = questionRoundRecords(correctionLog(workspace));
 	assert.equal(rounds.length, 1, "the Question round and its answers wrote one record");
@@ -1573,7 +1709,7 @@ test("with the Fixer off, a Question round record holds the causing prompt itsel
 test("an agent reply with no Question round adds no Question round record", async () => {
 	const workspace = makeWorkspace();
 	await runInteractiveSession(workspace, ["fix the parser", "thanks"], {
-		env: { PROMPTERIZE_TEST_REPLY: "The parser is fixed." },
+		env: { PROMPTERIZE_TEST_REPLY: "The parser is fixed.", PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
 	assert.equal(fixerRecords(correctionLog(workspace)).length, 2, "both typed prompts went through the Fixer and were logged");
 	assert.equal(questionRoundRecords(correctionLog(workspace)).length, 0, "no reply held a Question round, so no Question round record was written");

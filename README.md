@@ -82,6 +82,11 @@ the reply by plain string comparison, not with a model: each placeholder must ap
 unchanged, and the reply may add none of its own. A reply that fails the check is rejected, the
 Correction log records the outcome as `error`, and the prompt goes on exactly as typed.
 
+The same comparison checks the reply's text against its own changes list: the text must be the
+prompt with each listed typo fix applied once, in order, and each possibly hint added after its
+word. Any other difference, even a whitespace change, is an unreported rewrite, so the reply is
+rejected the same way.
+
 pi's `input` event carries a prompt's text, its images and where it came from, but nothing that
 says which part of the text was pasted. Pasted text that is none of the spans above is therefore
 fixed like typed text.
