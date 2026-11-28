@@ -6,11 +6,11 @@
  * that, or fails with PROMPTERIZE_TEST_FIX_FAILURE.
  *
  * A test that cannot know its reply in advance, because the protected spans carry random
- * placeholders, sets one of two other Fixer replies instead:
+ * placeholders, sets one of three other Fixer replies instead:
  *
- * - PROMPTERIZE_TEST_FIX_SUBSTITUTIONS, a JSON list of from/to pairs: the model applies them
- *   to the prompt it received, as a model that fixed those typos would, and lists them as
- *   its changes.
+ * - PROMPTERIZE_TEST_FIX_SUBSTITUTIONS, a JSON list of from/to pairs: the model applies each
+ *   pair once, at its first occurrence, as a model that fixed those typos would, and lists them
+ *   as its changes. An empty list echoes the prompt and reports no change.
  * - PROMPTERIZE_TEST_FIX_UNREPORTED, a JSON list of from/to pairs: the model applies them to
  *   the prompt it received and lists no change, as the model did in the logged
  *   pi-quote-clipboard cases, where it dropped a label line and reported nothing.
@@ -101,9 +101,17 @@ function fixReplyFor(prompt: string): string {
 	return fixReply();
 }
 
-/** Apply each from/to pair to the prompt in order, once per pair, as the model would. */
+/**
+ * Apply each from/to pair to the prompt in order, replacing only that pair's first occurrence, as a
+ * model that reports one fix per place would. Replacing every occurrence, as a split/join would,
+ * builds a reply the guard must reject: it allows exactly one replacement for each listed change.
+ */
 function applyPairs(prompt: string, pairs: { from: string; to: string }[]): string {
-	return pairs.reduce((current, { from, to }) => current.split(from).join(to), prompt);
+	return pairs.reduce((current, { from, to }) => {
+		const at = current.indexOf(from);
+		if (at < 0) return current;
+		return current.slice(0, at) + to + current.slice(at + from.length);
+	}, prompt);
 }
 
 /** A reply that mishandles the first placeholder, as a model that ignored its guard would. */

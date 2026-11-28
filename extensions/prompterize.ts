@@ -506,7 +506,7 @@ function checkChanges(request: string, reply: string, changes: FixerChange[]): v
 	if (reply === expected) return;
 	const { at, expected: missing, reply: extra } = firstDifference(expected, reply);
 	throw new Error(
-		`the Fixer's reply changes text its changes list does not name: at character ${at} the prompt has ${JSON.stringify(missing)} where the reply has ${JSON.stringify(extra)}`,
+		`the Fixer's reply changes text its changes list does not name: at character ${at} the prompt, with its changes applied, has ${JSON.stringify(missing)} where the reply has ${JSON.stringify(extra)}`,
 	);
 }
 

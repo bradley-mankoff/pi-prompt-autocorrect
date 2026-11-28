@@ -44,6 +44,12 @@ const parserFixes = [
 const bugFixes = [...parserFixes, { from: "teh", to: "the" }];
 
 /**
+ * No typo fixes: the test provider's Fixer model given an empty list echoes the prompt it received
+ * and reports no change, so a test that is not about a fix passes the prompt through untouched.
+ */
+const noSubstitutions = "[]";
+
+/**
  * The pi arguments both session modes share: no discovery, the extension, the test provider, and
  * a session id the test knows.
  */
@@ -337,6 +343,22 @@ const fixerRecords = (path: string): FixerRecord[] =>
 const questionRoundRecords = (path: string): QuestionRoundRecord[] =>
 	correctionRecords(path).filter((record): record is QuestionRoundRecord => "questions" in record);
 
+/**
+ * Check that the Fixer's reply was rejected as an unreported rewrite: the main model received the
+ * prompt unchanged, and the one Fixer record says the changes list did not name the change, quoting
+ * the unreported text that `named` matches.
+ */
+function assertRejectedAsUnreported(workspace: Workspace, received: string, named: RegExp): void {
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), received, "the main model received the prompt unchanged");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the rejected run was logged");
+	assert.equal(records[0].outcome, "error", "a reply that rewrites unlisted text is an error outcome");
+	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
+	assert.match(records[0].error ?? "", named, "the record quotes the unreported change");
+}
+
 test("a typed prompt with typos reaches the main model as the Fixer's fixed text, with no note of what changed", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
@@ -579,14 +601,9 @@ test("a fixed prompt appends one Fixer record to the Correction log under XDG_DA
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
 	const fixed = "Please fix the bug in the parser";
-	const changes = [
-		{ from: "pleas", to: "Please" },
-		{ from: "teh", to: "the" },
-		{ from: "teh", to: "the" },
-	];
 	const before = Date.now();
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 		PROMPTERIZE_TEST_FIX_DELAY_MS: "50",
 	});
 	const after = Date.now();
@@ -597,7 +614,7 @@ test("a fixed prompt appends one Fixer record to the Correction log under XDG_DA
 	assert.equal(record.outcome, "fixed");
 	assert.equal(record.original, typed, "the text as the Boss typed it");
 	assert.equal(record.fixed, fixed, "the text the main model received");
-	assert.deepEqual(record.changes, changes, "each change the Fixer made, as a from/to pair");
+	assert.deepEqual(record.changes, bugFixes, "each change the Fixer made, as a from/to pair");
 	assert.equal(record.sessionId, SESSION_ID);
 	assert.equal(record.repoPath, workspace.repo.path);
 	assert.equal(record.remote, workspace.repo.remote);
@@ -781,6 +798,9 @@ for (const { mutation, verb } of placeholderMishandlings) {
 /** Correction log record e8a09604: the model dropped "My response:" and reported no change. */
 const quoteWithEmptyResponse = ['Responding to:', '> "your comment no"', '', 'My response:'].join("\n");
 
+/** Correction log record 125a8cd2: the model returned the quote as it received it. */
+const quoteWithTypedResponse = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: testing'].join("\n");
+
 /** Correction log record 94ff8775: the model dropped the leading "Responding to:" line. */
 const quoteWithLongReply = `Responding to:
 > "your comment no longer renders as part of the quote. The changes are not committed yet. Run /reload in pi
@@ -807,14 +827,7 @@ test("a reply that drops a pi-quote-clipboard line its changes list does not nam
 		PROMPTERIZE_TEST_FIX_UNREPORTED: JSON.stringify([{ from: "\n\nMy response:", to: "" }]),
 	});
 	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), quoteWithEmptyResponse, "the main model received the prompt exactly as pi-quote-clipboard built it");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the rejected run was logged");
-	assert.equal(records[0].outcome, "error", "a reply that rewrites unlisted text is an error outcome");
-	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
-	assert.match(records[0].error ?? "", /My response:/, "the record names the dropped line");
+	assertRejectedAsUnreported(workspace, quoteWithEmptyResponse, /My response:/);
 });
 
 test("a reply that drops the Responding to: label from a long pi-quote-clipboard prompt is rejected the same way", () => {
@@ -827,21 +840,12 @@ test("a reply that drops the Responding to: label from a long pi-quote-clipboard
 		]),
 	});
 	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), quoteWithLongReply, "the main model received the prompt exactly as pi-quote-clipboard built it");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the rejected run was logged");
-	assert.equal(records[0].outcome, "error", "a reply that rewrites unlisted text is an error outcome");
-	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
-	assert.match(records[0].error ?? "", /Responding to:/, "the record names the dropped label");
+	assertRejectedAsUnreported(workspace, quoteWithLongReply, /Responding to:/);
 });
 
 test("a pi-quote-clipboard prompt the Fixer returns unchanged reaches the main model as built and is logged unchanged", () => {
 	const workspace = makeWorkspace();
-	// Correction log record 125a8cd2: the model returned the quote as it received it.
-	const quoteWithTypedResponse = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: testing'].join("\n");
-	const run = runPi(workspace, quoteWithTypedResponse, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: "[]" });
+	const run = runPi(workspace, quoteWithTypedResponse, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions });
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
@@ -856,11 +860,7 @@ test("a pi-quote-clipboard prompt with a reply typed after My response: is fixed
 	const workspace = makeWorkspace();
 	const typed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: pleas fix teh parser'].join("\n");
 	const fixed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: Please fix the parser'].join("\n");
-	const changes = [
-		{ from: "pleas", to: "Please" },
-		{ from: "teh", to: "the" },
-	];
-	const run = runPi(workspace, typed, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify(changes) });
+	const run = runPi(workspace, typed, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify(parserFixes) });
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
@@ -874,23 +874,10 @@ test("a reply that deletes a line its changes list does not name is rejected, so
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh parser\nand keep the reader";
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({
-			text: "Please fix the parser",
-			changes: [
-				{ from: "pleas", to: "Please" },
-				{ from: "teh", to: "the" },
-			],
-		}),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
 	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), typed, "the main model received the prompt exactly as typed");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the rejected run was logged");
-	assert.equal(records[0].outcome, "error", "a deleted line is an error outcome");
-	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
-	assert.match(records[0].error ?? "", /and keep the reader/, "the record names the deleted line");
+	assertRejectedAsUnreported(workspace, typed, /and keep the reader/);
 });
 
 test("a reply whose only difference is an unlisted whitespace change is rejected, so the prompt reaches the main model as typed", () => {
@@ -900,14 +887,7 @@ test("a reply whose only difference is an unlisted whitespace change is rejected
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix  teh parser", changes: [] }),
 	});
 	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), typed, "the main model received the prompt exactly as typed");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the rejected run was logged");
-	assert.equal(records[0].outcome, "error", "an unlisted whitespace change is an error outcome");
-	assert.match(records[0].error ?? "", /changes list does not name/i, "the record says the change was unreported");
-	assert.match(records[0].error ?? "", /where the reply has " "/, "the record shows the inserted space");
+	assertRejectedAsUnreported(workspace, typed, /where the reply has " "/);
 });
 
 /**
@@ -1693,7 +1673,7 @@ test("a Question round in the agent's reply followed by the Boss's next typed pr
 	const typed = "fix the parser";
 	const answers = "yes";
 	await runInteractiveSession(workspace, [typed, answers], {
-		env: { PROMPTERIZE_TEST_REPLY: questionRoundReply, PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: "[]" },
+		env: { PROMPTERIZE_TEST_REPLY: questionRoundReply, PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
 	const rounds = questionRoundRecords(correctionLog(workspace));
 	assert.equal(rounds.length, 1, "the Question round and its answers wrote one record");
@@ -1729,7 +1709,7 @@ test("with the Fixer off, a Question round record holds the causing prompt itsel
 test("an agent reply with no Question round adds no Question round record", async () => {
 	const workspace = makeWorkspace();
 	await runInteractiveSession(workspace, ["fix the parser", "thanks"], {
-		env: { PROMPTERIZE_TEST_REPLY: "The parser is fixed.", PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: "[]" },
+		env: { PROMPTERIZE_TEST_REPLY: "The parser is fixed.", PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
 	assert.equal(fixerRecords(correctionLog(workspace)).length, 2, "both typed prompts went through the Fixer and were logged");
 	assert.equal(questionRoundRecords(correctionLog(workspace)).length, 0, "no reply held a Question round, so no Question round record was written");
