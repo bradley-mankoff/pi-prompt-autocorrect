@@ -1,4 +1,4 @@
-# pi-prompt-cleaner
+# pi-prompt-autocorrect
 
 Prepares each prompt you type into pi before the main agent reads it. The Fixer silently fixes
 the typos in a typed prompt and maps near-miss file and symbol names to the names the repo uses,
@@ -8,14 +8,18 @@ fixed text, with no note of what changed.
 ## Install
 
 ```bash
-pi install git:github.com/bradley-mankoff/pi-prompt-cleaner
+pi install git:github.com/bradley-mankoff/pi-prompt-autocorrect
 ```
 
 Or try it for one session without installing:
 
 ```bash
-pi -e ./pi-prompt-cleaner
+pi -e ./pi-prompt-autocorrect
 ```
+
+The package was earlier called `pi-prompt-cleaner` and, before that, `pi-prompterize`.
+The `prompterize` settings key and the `pi-prompterize` Correction log folder keep the old
+name, so installs and logs already set up keep working.
 
 The Fixer uses pi's own model credentials through `ctx.modelRegistry.streamSimple()`, so it
 needs no API key of its own.
@@ -236,7 +240,7 @@ footer would show and presses Esc; the provider fixture stays at the provider ed
 This work started from **pi-promptimize** by **Dimitri Tholen**
 ([github.com/dimitritholen/pi-promptimize](https://github.com/dimitritholen/pi-promptimize)),
 a pi prompt rewriter with a model picker and a review popup, first seen in his
-r/PiCodingAgent post. pi-prompterize takes a different design: no popup and no review step,
+r/PiCodingAgent post. pi-prompt-autocorrect takes a different design: no popup and no review step,
 and only typos and real names change.
 
 The rest of the design credits these projects:
