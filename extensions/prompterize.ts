@@ -354,7 +354,7 @@ function parseReply(raw: string): FixerReply {
 
 /**
  * Assert that a JSON value is one entry of the Fixer's changes list: a typo fix, or a word left
- * as typed with a possibly hint. The assertion is the boundary parser for the untrusted reply:
+ * as typed with a Possibly hint. The assertion is the boundary parser for the untrusted reply:
  * a value that is neither fails here with the same errors the parser always gave.
  */
 function assertFixerChange(value: unknown): asserts value is FixerChange {
