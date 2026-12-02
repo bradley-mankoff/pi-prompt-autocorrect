@@ -96,7 +96,7 @@ type Workspace = {
  * committed with the rest; a test that wants an untracked file writes it after `makeWorkspace`.
  */
 type WorkspaceOptions = {
-	settings?: Record<string, unknown>;
+	settings?: object;
 	remote?: string | null;
 	files?: Array<string>;
 	sources?: Record<string, string>;
@@ -194,10 +194,7 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
  * commands first on PATH, the test provider's log, then `extra`. A test unsets XDG_DATA_HOME by
  * passing it as undefined.
  */
-const piEnv = (
-	workspace: Workspace,
-	extra: Record<string, string | undefined>,
-): Record<string, string | undefined> => ({
+const piEnv = (workspace: Workspace, extra: Record<string, string | undefined>) => ({
 	...process.env,
 	HOME: workspace.home,
 	XDG_DATA_HOME: workspace.data,
@@ -1623,15 +1620,45 @@ test("a path from git and a declaration harvested from a file are offered in the
  * these tests drive Esc itself; no manual interactive check is needed.
  */
 
+/** An in-memory session manager from pi's SDK, passed through when a test opens a session. */
+type SdkSessionManager = object;
+
+/** A settings manager from pi's SDK, passed through when a test opens a session. */
+type SdkSettingsManager = object;
+
+/** The resource loader a test builds: it loads the extension and the test provider into a session. */
+type SdkResourceLoader = {
+	reload(): Promise<void>;
+	getExtensions(): { errors: Array<unknown> };
+};
+
+/** The options one test hands pi's resource loader: where the repo, its settings and its extensions live. */
+type TestResourceLoaderOptions = {
+	cwd: string;
+	agentDir: string;
+	additionalExtensionPaths: Array<string>;
+	noSkills: boolean;
+	noPromptTemplates: boolean;
+	noThemes: boolean;
+	noContextFiles: boolean;
+};
+
+/** The options one test hands pi's agent session: where it runs, and the model and managers it runs with. */
+type TestAgentSessionOptions = {
+	cwd: string;
+	agentDir: string;
+	model: typeof MAIN_MODEL;
+	resourceLoader: SdkResourceLoader;
+	sessionManager: SdkSessionManager;
+	settingsManager: SdkSettingsManager;
+};
+
 /** The slice of pi's SDK the in-process tests use. */
 type PiSdk = {
-	createAgentSession(options: Record<string, unknown>): Promise<{ session: SdkSession }>;
-	DefaultResourceLoader: new (options: Record<string, unknown>) => {
-		reload(): Promise<void>;
-		getExtensions(): { errors: Array<unknown> };
-	};
-	SessionManager: { inMemory(cwd: string): unknown };
-	SettingsManager: { create(cwd: string, agentDir: string): unknown };
+	createAgentSession(options: TestAgentSessionOptions): Promise<{ session: SdkSession }>;
+	DefaultResourceLoader: new (options: TestResourceLoaderOptions) => SdkResourceLoader;
+	SessionManager: { inMemory(cwd: string): SdkSessionManager };
+	SettingsManager: { create(cwd: string, agentDir: string): SdkSettingsManager };
 };
 
 /** The session operations the in-process tests use. */
@@ -1689,7 +1716,7 @@ type StatusChange = { key: string; text: string | undefined };
 /** pi's UI port as a test sees it: the statuses the footer would show, and the keys the editor receives. */
 type TestTui = {
 	statuses: Array<StatusChange>;
-	ui: Record<string, unknown>;
+	ui: object;
 	/** Hand a key to pi's terminal input listeners, as the TUI does. */
 	press(data: string): void;
 };
@@ -1699,7 +1726,7 @@ function makeTestTui(): TestTui {
 	const statuses: Array<StatusChange> = [];
 	const inputHandlers = new Set<(data: string) => { consume?: boolean } | undefined>();
 
-	const ui: Record<string, unknown> = {
+	const ui = {
 		select: async () => undefined,
 		confirm: async () => false,
 		input: async () => undefined,
@@ -1752,7 +1779,9 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 10_00
 	while (!condition()) {
 		if (Date.now() > deadline) {throw new Error(`timed out waiting for ${what}`);}
 
-		await new Promise((resolve) => setTimeout(resolve, 10));
+		await new Promise<void>((resolve) => {
+			setTimeout(resolve, 10);
+		});
 	}
 }
 
@@ -1904,7 +1933,9 @@ test("Esc during the Fixer's model call sends the original prompt to the main mo
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "2000",
 		},
 		duringFixer: async (running) => {
-			await new Promise((resolve) => setTimeout(resolve, 200));
+			await new Promise<void>((resolve) => {
+				setTimeout(resolve, 200);
+			});
 			running.press("\u001b");
 		},
 	});

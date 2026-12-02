@@ -34,7 +34,7 @@
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { createAssistantMessageEventStream, getSystemMessageText } from '@earendil-works/pi-ai';
-import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Message, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** The ways a Fixer reply can mishandle a placeholder, as a test names one. */
 type PlaceholderMutation = "drop" | "change" | "duplicate" | "add";
@@ -198,24 +198,31 @@ const message = (
 	text: string,
 	failure?: string,
 	stopReason: "error" | "aborted" = "error",
-): AssistantMessage => ({
-	role: "assistant",
-	content: failure === undefined ? [{ type: "text", text }] : [],
-	api: requested.api,
-	provider: requested.provider,
-	model: requested.id,
-	usage: {
-		input: 1,
-		output: 1,
-		cacheRead: 0,
-		cacheWrite: 0,
-		totalTokens: 2,
-		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-	},
-	stopReason: failure === undefined ? "stop" : stopReason,
-	...(failure === undefined ? {} : { errorMessage: failure }),
-	timestamp: Date.now(),
-});
+): AssistantMessage => {
+	// The error is kept only when the reply is a failure: omitting the key is not the same as
+	// writing it undefined, so it is added after, rather than spread in, the message.
+	const reply: AssistantMessage = {
+		role: "assistant",
+		content: failure === undefined ? [{ type: "text", text }] : [],
+		api: requested.api,
+		provider: requested.provider,
+		model: requested.id,
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: failure === undefined ? "stop" : stopReason,
+		timestamp: Date.now(),
+	};
+
+	if (failure !== undefined) {reply.errorMessage = failure;}
+
+	return reply;
+};
 
 /**
  * The system prompt a request carries: the context's plain prompt, then each system message
@@ -302,21 +309,25 @@ function replyOf(
 	return stream;
 }
 
+/** The Fixer's model: the reply the test set, after its delay, or the failure the test asked for. */
+const fixerStream = (
+	requested: Model<Api>,
+	context: Context,
+	options?: SimpleStreamOptions,
+): AssistantMessageEventStream => {
+	record(requested, context, options);
+
+	return replyOf(requested, fixReplyFor(promptOf(context)), fixFailure(), fixDelay(), options?.signal);
+};
+
+/** The main model: always answers, so a test can read what the main agent received. */
+const mainStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream => {
+	record(requested, context, options);
+
+	return replyOf(requested, mainReply(), undefined, 0, options?.signal);
+};
+
 export default function prompterizeTestProvider(pi: ExtensionAPI): void {
-	/** The Fixer's model: the reply the test set, after its delay, or the failure the test asked for. */
-	const fixerStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
-		record(requested, context, options);
-
-		return replyOf(requested, fixReplyFor(promptOf(context)), fixFailure(), fixDelay(), options?.signal);
-	};
-
-	/** The main model: always answers, so a test can read what the main agent received. */
-	const mainStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
-		record(requested, context, options);
-
-		return replyOf(requested, mainReply(), undefined, 0, options?.signal);
-	};
-
 	pi.registerProvider(fixerProvider, {
 		name: "Prompterize test provider: the Fixer's model",
 		api,
@@ -343,26 +354,18 @@ export default function prompterizeTestProvider(pi: ExtensionAPI): void {
 }
 
 /** The text a message carries (copied from pi-links, so this fixture stands alone). */
-const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) {return "";}
-
-	if (!("content" in message)) {return "";}
-
+const textOf = (message: Message): string => {
 	const { content } = message;
 
 	if (typeof content === "string") {return content;}
 
-	if (!Array.isArray(content)) {return "";}
-
 	return content
 		.flatMap((part) => {
-			// Each part is read only after checks prove it is an object carrying both fields, so a
-			// part of any other shape carries no text.
-			const item: unknown = part;
+			// Each part is read only after checks prove it carries both fields, so a part of
+			// any other shape carries no text.
+			if (!("type" in part) || !("text" in part)) {return [];}
 
-			if (typeof item !== "object" || item === null || !("type" in item) || !("text" in item)) {return [];}
-
-			const { type, text } = item;
+			const { type, text } = part;
 
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})

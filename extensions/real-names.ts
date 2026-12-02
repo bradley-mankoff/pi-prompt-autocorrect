@@ -500,7 +500,11 @@ function matchKeys(name: string): Array<string> {
 	const dot = base.lastIndexOf(".");
 	const stem = dot > 0 ? base.slice(0, dot) : base;
 
-	return [...new Set([name, base, stem].map(normalise).filter((key) => key.length > 0))];
+	return [...new Set([name, base, stem].flatMap((part) => {
+		const key = normalise(part);
+
+		return key.length > 0 ? [key] : [];
+	}))];
 }
 
 /**
