@@ -261,7 +261,7 @@ async function runRpc(
 				let record: { type?: string };
 
 				try {
-					record = JSON.parse(line) as { type?: string };
+					record = JSON.parse(line);
 				} catch {
 					continue;
 				}
@@ -295,12 +295,54 @@ async function runRpc(
 	});
 }
 
+/** One JSON line of a test log, checked to be an object before its fields are read. */
+function jsonObject(line: string): object {
+	const value: unknown = JSON.parse(line);
+
+	if (typeof value !== "object" || value === null) {throw new Error(`a test log line is not an object: ${line}`);}
+
+	return value;
+}
+
+/** One request the test provider wrote, parsed and checked field by field. */
+function requestFromJson(line: string): Request {
+	const value = jsonObject(line);
+	const provider: unknown = "provider" in value ? value.provider : undefined;
+	const model: unknown = "model" in value ? value.model : undefined;
+	const reasoning: unknown = "reasoning" in value ? value.reasoning : undefined;
+	const sessionId: unknown = "sessionId" in value ? value.sessionId : undefined;
+	const system: unknown = "system" in value ? value.system : undefined;
+	const messagesValue: unknown = "messages" in value ? value.messages : undefined;
+
+	if (typeof provider !== "string" || typeof model !== "string" || typeof system !== "string") {
+		throw new Error(`a provider log line is not a request: ${line}`);
+	}
+
+	if ((reasoning !== null && typeof reasoning !== "string") || (sessionId !== null && typeof sessionId !== "string")) {
+		throw new Error(`a provider log line is not a request: ${line}`);
+	}
+
+	if (!Array.isArray(messagesValue)) {throw new Error(`a provider log line is not a request: ${line}`);}
+
+	const messages: Array<string> = [];
+
+	for (const entry of messagesValue) {
+		const item: unknown = entry;
+
+		if (typeof item !== "string") {throw new Error(`a provider log line is not a request: ${line}`);}
+
+		messages.push(item);
+	}
+
+	return { provider, model, reasoning, sessionId, system, messages };
+}
+
 /** Every request the test provider wrote, in order. */
 function requests(workspace: Workspace): Array<Request> {
 	return readFileSync(workspace.log, "utf8")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as Request);
+		.map((line) => requestFromJson(line));
 }
 
 /** The requests that reached one provider, which stands for one of the two models. */
@@ -346,12 +388,147 @@ type CorrectionRecord = FixerRecord | QuestionRoundRecord;
 /** Where a test's Correction log lives: under the data folder piEnv hands pi as XDG_DATA_HOME. */
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "corrections.jsonl");
 
+/** One Fixer record of the Correction log, parsed and checked field by field. */
+function fixerRecordFromJson(line: string): FixerRecord {
+	const value = jsonObject(line);
+	const id: unknown = "id" in value ? value.id : undefined;
+	const time: unknown = "time" in value ? value.time : undefined;
+	const sessionId: unknown = "sessionId" in value ? value.sessionId : undefined;
+	const repoPath: unknown = "repoPath" in value ? value.repoPath : undefined;
+	const remote: unknown = "remote" in value ? value.remote : undefined;
+	const commit: unknown = "commit" in value ? value.commit : undefined;
+	const model: unknown = "model" in value ? value.model : undefined;
+	const thinkingLevel: unknown = "thinkingLevel" in value ? value.thinkingLevel : undefined;
+	const durationMs: unknown = "durationMs" in value ? value.durationMs : undefined;
+	const outcome: unknown = "outcome" in value ? value.outcome : undefined;
+	const original: unknown = "original" in value ? value.original : undefined;
+	const fixed: unknown = "fixed" in value ? value.fixed : undefined;
+	const changesValue: unknown = "changes" in value ? value.changes : undefined;
+	const errorValue: unknown = "error" in value ? value.error : undefined;
+
+	if (
+		typeof id !== "string" ||
+		typeof time !== "string" ||
+		typeof sessionId !== "string" ||
+		typeof repoPath !== "string" ||
+		typeof remote !== "string" ||
+		typeof commit !== "string" ||
+		typeof model !== "string" ||
+		typeof thinkingLevel !== "string" ||
+		typeof durationMs !== "number" ||
+		typeof outcome !== "string" ||
+		typeof original !== "string" ||
+		typeof fixed !== "string"
+	) {
+		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+	}
+
+	if (!Array.isArray(changesValue)) {throw new Error(`a Correction log line is not a Fixer record: ${line}`);}
+
+	const changes: FixerRecord["changes"] = [];
+
+	for (const entry of changesValue) {
+		const item: unknown = entry;
+
+		if (typeof item !== "object" || item === null) {
+			throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+		}
+
+		if ("from" in item && "to" in item && typeof item.from === "string" && typeof item.to === "string") {
+			changes.push({ from: item.from, to: item.to });
+
+			continue;
+		}
+
+		if ("word" in item && "possibly" in item && typeof item.word === "string" && Array.isArray(item.possibly)) {
+			const possibly: Array<string> = [];
+
+			for (const name of item.possibly) {
+				const candidate: unknown = name;
+
+				if (typeof candidate !== "string") {throw new Error(`a Correction log line is not a Fixer record: ${line}`);}
+
+				possibly.push(candidate);
+			}
+
+			changes.push({ word: item.word, possibly });
+
+			continue;
+		}
+
+		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+	}
+
+	if (errorValue !== undefined && typeof errorValue !== "string") {
+		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+	}
+
+	return {
+		id,
+		time,
+		sessionId,
+		repoPath,
+		remote,
+		commit,
+		model,
+		thinkingLevel,
+		durationMs,
+		outcome,
+		original,
+		fixed,
+		changes,
+		error: errorValue,
+	};
+}
+
+/** One Question round of the Correction log, parsed and checked field by field. */
+function questionRecordFromJson(line: string): QuestionRoundRecord {
+	const value = jsonObject(line);
+	const id: unknown = "id" in value ? value.id : undefined;
+	const fixerRecordId: unknown = "fixerRecordId" in value ? value.fixerRecordId : undefined;
+	const prompt: unknown = "prompt" in value ? value.prompt : undefined;
+	const questionsValue: unknown = "questions" in value ? value.questions : undefined;
+	const answers: unknown = "answers" in value ? value.answers : undefined;
+	const repoPath: unknown = "repoPath" in value ? value.repoPath : undefined;
+	const remote: unknown = "remote" in value ? value.remote : undefined;
+	const commit: unknown = "commit" in value ? value.commit : undefined;
+
+	if (
+		typeof id !== "string" ||
+		typeof prompt !== "string" ||
+		typeof answers !== "string" ||
+		typeof repoPath !== "string" ||
+		typeof remote !== "string" ||
+		typeof commit !== "string"
+	) {
+		throw new Error(`a Correction log line is not a Question round record: ${line}`);
+	}
+
+	if (fixerRecordId !== undefined && typeof fixerRecordId !== "string") {
+		throw new Error(`a Correction log line is not a Question round record: ${line}`);
+	}
+
+	if (!Array.isArray(questionsValue)) {throw new Error(`a Correction log line is not a Question round record: ${line}`);}
+
+	const questions: Array<string> = [];
+
+	for (const entry of questionsValue) {
+		const item: unknown = entry;
+
+		if (typeof item !== "string") {throw new Error(`a Correction log line is not a Question round record: ${line}`);}
+
+		questions.push(item);
+	}
+
+	return { id, fixerRecordId, prompt, questions, answers, repoPath, remote, commit };
+}
+
 /** Every record in the Correction log at `path`, in the order it was written. */
 function correctionRecords(path: string): Array<CorrectionRecord> {
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.filter(Boolean)
-		.map((line) => JSON.parse(line) as CorrectionRecord);
+		.map((line) => ("outcome" in jsonObject(line) ? fixerRecordFromJson(line) : questionRecordFromJson(line)));
 }
 
 /** The Fixer records in the Correction log at `path`, in the order they were written. */
@@ -1477,7 +1654,7 @@ function piPackageRoot(): string {
 		const manifest = join(directory, "package.json");
 
 		if (existsSync(manifest)) {
-			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
+			const { name }: { name?: string } = JSON.parse(readFileSync(manifest, "utf8"));
 
 			if (name === "@earendil-works/pi-coding-agent") {return directory;}
 		}
@@ -1490,7 +1667,7 @@ function piPackageRoot(): string {
 let piSdk: Promise<PiSdk> | undefined;
 
 const loadPiSdk = (): Promise<PiSdk> =>
-	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module) => module as PiSdk));
+	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module: PiSdk) => module));
 
 /** The main model the in-process session runs, as the test provider registers it. */
 const MAIN_MODEL = {
