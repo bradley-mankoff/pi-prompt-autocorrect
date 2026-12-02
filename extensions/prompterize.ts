@@ -195,7 +195,30 @@ function realNameSection(matches: Array<RealNameMatch>): string {
 
 /** The prompterize settings pi holds, before any default is filled in. */
 function prompterizeSettings(settings: PiSettings): PrompterizeSettings {
-	return (settings as { prompterize?: PrompterizeSettings }).prompterize ?? {};
+	// pi's Settings type names only pi's own keys, so this extension's section is read with `in`
+	// and each field is kept only when it already has the type the settings declare.
+	const section: unknown = "prompterize" in settings ? settings.prompterize : undefined;
+
+	if (typeof section !== "object" || section === null) {return {};}
+
+	const result: PrompterizeSettings = {};
+	const fixer: unknown = "fixer" in section ? section.fixer : undefined;
+
+	if (typeof fixer === "object" && fixer !== null) {
+		result.fixer = {
+			enabled: "enabled" in fixer && typeof fixer.enabled === "boolean" ? fixer.enabled : undefined,
+			model: "model" in fixer && typeof fixer.model === "string" ? fixer.model : undefined,
+			thinkingLevel: "thinkingLevel" in fixer && typeof fixer.thinkingLevel === "string" ? fixer.thinkingLevel : undefined,
+		};
+	}
+
+	const clarity: unknown = "clarity" in section ? section.clarity : undefined;
+
+	if (typeof clarity === "object" && clarity !== null) {
+		result.clarity = { enabled: "enabled" in clarity && typeof clarity.enabled === "boolean" ? clarity.enabled : undefined };
+	}
+
+	return result;
 }
 
 /** The Fixer's resolved settings, after defaults and validation. */
@@ -234,7 +257,21 @@ function finalReplyText(messages: ReadonlyArray<{ role: string; content?: unknow
 
 	if (last === undefined || !Array.isArray(last.content)) {return "";}
 
-	return textOf({ content: last.content as Array<{ type: string; text?: string }> });
+	// The content is an array of unknown parts; each part is kept only when it is a text part
+	// carrying a string, which is all the text below reads.
+	const content: Array<{ type: string; text?: string }> = [];
+
+	for (const part of last.content) {
+		const item: unknown = part;
+
+		if (typeof item !== "object" || item === null || !("type" in item) || !("text" in item)) {continue;}
+
+		const { type, text } = item;
+
+		if (type === "text" && typeof text === "string") {content.push({ type, text });}
+	}
+
+	return textOf({ content });
 }
 
 /**
@@ -288,13 +325,17 @@ function questionRoundIn(reply: string): Array<string> {
 /** The Fixer's reply as JSON, with the code fence a model sometimes adds removed. */
 function parseReply(raw: string): FixerReply {
 	const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
-	const parsed = JSON.parse(text) as unknown;
+	const parsed: unknown = JSON.parse(text);
 
 	if (typeof parsed !== "object" || parsed === null) {throw new Error("the Fixer's reply is not an object");}
 
-	const { text: fixed, changes } = parsed as { text?: unknown; changes?: unknown };
+	// Each field is read only after an `in` check proves it is there, so a reply with no text
+	// and a reply with no changes list fail with the same errors as before.
+	const fixed: unknown = "text" in parsed ? parsed.text : undefined;
 
 	if (typeof fixed !== "string") {throw new Error("the Fixer's reply has no text");}
+
+	const changes: unknown = "changes" in parsed ? parsed.changes : undefined;
 
 	if (!Array.isArray(changes)) {throw new Error("the Fixer's reply has no changes list");}
 
@@ -305,12 +346,20 @@ function parseReply(raw: string): FixerReply {
 function parseChange(change: unknown): FixerChange {
 	if (typeof change !== "object" || change === null) {throw new Error("a change is not an object");}
 
-	const { from, to, word, possibly } = change as { from?: unknown; to?: unknown; word?: unknown; possibly?: unknown };
+	// Each field is read only after an `in` check proves it is there: a from/to pair of strings
+	// wins, then a word with a list of real names, and anything else is neither.
+	if ("from" in change && "to" in change && typeof change.from === "string" && typeof change.to === "string") {
+		return { from: change.from, to: change.to };
+	}
 
-	if (typeof from === "string" && typeof to === "string") {return { from, to };}
-
-	if (typeof word === "string" && Array.isArray(possibly) && possibly.every((name) => typeof name === "string")) {
-		return { word, possibly };
+	if (
+		"word" in change &&
+		"possibly" in change &&
+		typeof change.word === "string" &&
+		Array.isArray(change.possibly) &&
+		change.possibly.every((name) => typeof name === "string")
+	) {
+		return { word: change.word, possibly: change.possibly };
 	}
 
 	throw new Error("a change is neither a from/to pair nor a possibly hint");

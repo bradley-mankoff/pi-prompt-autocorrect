@@ -291,15 +291,25 @@ function matchedLines(output: string): Map<string, Array<number>> {
 			continue;
 		}
 
-		if (typeof event !== "object" || event === null) {continue;}
+		if (typeof event !== "object" || event === null || !("type" in event) || !("data" in event)) {continue;}
 
-		const { type, data } = event as { type?: unknown; data?: { path?: { text?: unknown }; line_number?: unknown } };
+		const { type, data } = event;
 
-		if (type !== "match" || typeof data?.path?.text !== "string" || typeof data.line_number !== "number") {continue;}
+		if (type !== "match" || typeof data !== "object" || data === null || !("path" in data) || !("line_number" in data)) {
+			continue;
+		}
 
-		const numbers = byPath.get(data.path.text) ?? [];
-		numbers.push(data.line_number);
-		byPath.set(data.path.text, numbers);
+		const { path, line_number } = data;
+
+		// Each nested field is read only after an `in` check proves it is there, so a match event
+		// without a file path or a line number is skipped like any other non-match line.
+		if (typeof path !== "object" || path === null || !("text" in path) || typeof path.text !== "string") {continue;}
+
+		if (typeof line_number !== "number") {continue;}
+
+		const numbers = byPath.get(path.text) ?? [];
+		numbers.push(line_number);
+		byPath.set(path.text, numbers);
 	}
 
 	return byPath;

@@ -75,6 +75,35 @@ const extensionText = (): string => setting("PROMPTERIZE_TEST_EXTENSION_TEXT", "
 const placeholderPattern = /⟦prompterize:[0-9a-f]+:\d+⟧/g;
 
 /**
+ * The from/to pairs a test set: each pair the model applies once, as the changes it reports.
+ * A list that is not pairs fails loudly at start-up rather than leaving a test to pass while
+ * its reply does nothing.
+ */
+function substitutionPairs(json: string): Array<{ from: string; to: string }> {
+	const value: unknown = JSON.parse(json);
+
+	if (!Array.isArray(value)) {
+		throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+	}
+
+	return value.map((pair) => {
+		const item: unknown = pair;
+
+		if (typeof item !== "object" || item === null || !("from" in item) || !("to" in item)) {
+			throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+		}
+
+		const { from, to } = item;
+
+		if (typeof from !== "string" || typeof to !== "string") {
+			throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+		}
+
+		return { from, to };
+	});
+}
+
+/**
  * The Fixer's reply to one request. A substitution or mutation reply is built from the prompt the
  * model received, because only then does the reply carry the random placeholders of this request.
  */
@@ -82,7 +111,7 @@ function fixReplyFor(prompt: string): string {
 	const substitutions = fixSubstitutions();
 
 	if (substitutions !== undefined) {
-		const pairs = JSON.parse(substitutions) as Array<{ from: string; to: string }>;
+		const pairs = substitutionPairs(substitutions);
 		const text = applyPairs(prompt, pairs);
 
 		return JSON.stringify({ text, changes: pairs });
@@ -91,7 +120,7 @@ function fixReplyFor(prompt: string): string {
 	const unreported = fixUnreported();
 
 	if (unreported !== undefined) {
-		const pairs = JSON.parse(unreported) as Array<{ from: string; to: string }>;
+		const pairs = substitutionPairs(unreported);
 
 		return JSON.stringify({ text: applyPairs(prompt, pairs), changes: [] });
 	}
@@ -149,11 +178,14 @@ function promptOf(context: Context): string {
 /** The provider that stands in for the Fixer's model. */
 const fixerProvider = "opencode-go";
 
+/** The input modality every test model takes: text in, like the real chat models. */
+const textInput: Array<"text" | "image"> = ["text"];
+
 const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: true,
-	input: ["text"] as Array<"text" | "image">,
+	input: textInput,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -313,7 +345,9 @@ export default function prompterizeTestProvider(pi: ExtensionAPI): void {
 const textOf = (message: unknown): string => {
 	if (typeof message !== "object" || message === null) {return "";}
 
-	const { content } = message as { content?: unknown };
+	if (!("content" in message)) {return "";}
+
+	const { content } = message;
 
 	if (typeof content === "string") {return content;}
 
@@ -321,9 +355,13 @@ const textOf = (message: unknown): string => {
 
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) {return [];}
+			// Each part is read only after checks prove it is an object carrying both fields, so a
+			// part of any other shape carries no text.
+			const item: unknown = part;
 
-			const { type, text } = part as { type?: unknown; text?: unknown };
+			if (typeof item !== "object" || item === null || !("type" in item) || !("text" in item)) {return [];}
+
+			const { type, text } = item;
 
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
