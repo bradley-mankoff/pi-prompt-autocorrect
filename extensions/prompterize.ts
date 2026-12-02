@@ -238,8 +238,11 @@ function clarityEnabled(settings: PiSettings): boolean {
 	return prompterizeSettings(settings).clarity?.enabled ?? true;
 }
 
+/** A model name split into its provider and id, as pi names a model in settings. */
+type ModelReference = { provider: string; id: string };
+
 /** Split "provider/model" at its first slash, as pi names a model in settings. */
-function splitModel(model: string): { provider: string; id: string } {
+function splitModel(model: string): ModelReference {
 	const slash = model.indexOf("/");
 
 	if (slash <= 0 || slash === model.length - 1) {throw new Error(`the Fixer's model ${model} is not provider/id`);}
@@ -339,27 +342,36 @@ function parseReply(raw: string): FixerReply {
 
 	if (!Array.isArray(changes)) {throw new Error("the Fixer's reply has no changes list");}
 
-	return { text: fixed, changes: changes.map(parseChange) };
+	return {
+		text: fixed,
+		changes: changes.map((entry) => {
+			assertFixerChange(entry);
+
+			return entry;
+		}),
+	};
 }
 
-/** One entry of the Fixer's changes list: a typo fix, or a word left as typed with a possibly hint. */
-function parseChange(change: unknown): FixerChange {
-	if (typeof change !== "object" || change === null) {throw new Error("a change is not an object");}
+/**
+ * Assert that a JSON value is one entry of the Fixer's changes list: a typo fix, or a word left
+ * as typed with a Possibly hint. The assertion is the boundary parser for the untrusted reply:
+ * a value that is neither fails here with the same errors the parser always gave.
+ */
+function assertFixerChange(value: unknown): asserts value is FixerChange {
+	if (typeof value !== "object" || value === null) {throw new Error("a change is not an object");}
 
 	// Each field is read only after an `in` check proves it is there: a from/to pair of strings
 	// wins, then a word with a list of real names, and anything else is neither.
-	if ("from" in change && "to" in change && typeof change.from === "string" && typeof change.to === "string") {
-		return { from: change.from, to: change.to };
-	}
+	if ("from" in value && "to" in value && typeof value.from === "string" && typeof value.to === "string") {return;}
 
 	if (
-		"word" in change &&
-		"possibly" in change &&
-		typeof change.word === "string" &&
-		Array.isArray(change.possibly) &&
-		change.possibly.every((name) => typeof name === "string")
+		"word" in value &&
+		"possibly" in value &&
+		typeof value.word === "string" &&
+		Array.isArray(value.possibly) &&
+		value.possibly.every((name) => typeof name === "string")
 	) {
-		return { word: change.word, possibly: change.possibly };
+		return;
 	}
 
 	throw new Error("a change is neither a from/to pair nor a possibly hint");
@@ -379,12 +391,12 @@ const PLACEHOLDER_OPEN = "⟦prompterize:";
 const PLACEHOLDER_CLOSE = "⟧";
 
 /**
- * The shape of every placeholder: the open mark, a hex token random to one request, the span's
+ * The pattern every placeholder follows: the open mark, a hex token random to one request, the span's
  * index and the close mark. A reply may carry no token of this shape except the ones this request
  * made, so the guard can tell a placeholder the model invented from ordinary text. It is built from
  * the same marks the request is built from, so the two cannot drift apart.
  */
-const PLACEHOLDER_SHAPE = new RegExp(`${PLACEHOLDER_OPEN}[0-9a-f]+:\\d+${PLACEHOLDER_CLOSE}`, "g");
+const PLACEHOLDER_PATTERN = new RegExp(`${PLACEHOLDER_OPEN}[0-9a-f]+:\\d+${PLACEHOLDER_CLOSE}`, "g");
 
 /**
  * One prompt's claimed spans: the mask says which characters an earlier kind already holds, and the
@@ -591,7 +603,7 @@ function checkPlaceholders(reply: string, spans: Array<ProtectedSpan>): void {
 
 	const known = new Set(spans.map(({ placeholder }) => placeholder));
 
-	for (const found of reply.match(PLACEHOLDER_SHAPE) ?? []) {
+	for (const found of reply.match(PLACEHOLDER_PATTERN) ?? []) {
 		if (!known.has(found)) {throw new Error(`the Fixer's reply invented the placeholder ${found}`);}
 	}
 }
@@ -631,8 +643,11 @@ function checkChanges(request: string, reply: string, changes: Array<FixerChange
 	);
 }
 
+/** Where two texts first differ: the shared prefix's length, and what each text holds past it. */
+type TextDifference = { at: number; expected: string; reply: string };
+
 /** The first stretch at which two texts differ, ignoring their common start and end. */
-function firstDifference(expected: string, reply: string): { at: number; expected: string; reply: string } {
+function firstDifference(expected: string, reply: string): TextDifference {
 	let start = 0;
 
 	while (start < expected.length && start < reply.length && expected[start] === reply[start]) {start += 1;}
@@ -696,16 +711,18 @@ function unlessAborted<T>(reply: Promise<T>, signal: AbortSignal): Promise<T | u
 		}
 
 		signal.addEventListener("abort", abort, { once: true });
-		reply.then(
-			(value) => {
-				signal.removeEventListener("abort", abort);
-				resolve(value);
-			},
-			(error) => {
-				signal.removeEventListener("abort", abort);
+
+		const settle = async (): Promise<void> => {
+			try {
+				resolve(await reply);
+			} catch (error: unknown) {
 				reject(error);
-			},
-		);
+			} finally {
+				signal.removeEventListener("abort", abort);
+			}
+		};
+
+		void settle();
 	});
 }
 
@@ -876,13 +893,18 @@ async function logQuestionRound(
 	round: PendingQuestionRound,
 	answers: string,
 ): Promise<void> {
-	await appendCorrectionRecord(pi, ctx, {
+	// The link back to the Fixer run is kept only when there was one: omitting the key is not
+	// the same as writing it undefined, so it is added after, rather than spread in, the record.
+	const record: Omit<QuestionRoundRecord, keyof RepoFacts> = {
 		id: randomUUID(),
-		...(round.fixerRecordId === undefined ? {} : { fixerRecordId: round.fixerRecordId }),
 		prompt: round.prompt,
 		questions: round.questions,
 		answers,
-	});
+	};
+
+	if (round.fixerRecordId !== undefined) {record.fixerRecordId = round.fixerRecordId;}
+
+	await appendCorrectionRecord(pi, ctx, record);
 }
 
 export default function prompterize(pi: ExtensionAPI): void {
