@@ -23,7 +23,7 @@ Not copied: upstream's `*.test.ts` files, the Effect rules under `src/effect/`, 
 
 ## Rule coverage
 
-Every anti-slop generic rule, plus `oxc/no-accumulating-spread`, appears below. "Covered by the preset" means `@cloudflare/oxlint-config` enables the named rule at `error` through `@nkzw/oxlint-config`. The `quality/*` rules in that config are, per their header comment, adapted from anti-slop commit `13909c9e07590f5a85d93c62712259fe14a883f7`, which is older than the commit copied here. The coverage column rests on the rule name and that header; it was not checked rule by rule against commit `63dbb09`.
+Every anti-slop generic rule, plus `oxc/no-accumulating-spread`, appears below. "Covered by the preset" means `@cloudflare/oxlint-config` enables the named rule at `error` through `@nkzw/oxlint-config`. The `quality/*` rules in that config are, per their header comment, adapted from anti-slop commit `13909c9e07590f5a85d93c62712259fe14a883f7`, which is older than the commit copied here. The names in the coverage column were checked against the resolved config (`npx oxlint --print-config`), where every `quality/*` rule and `oxc/no-accumulating-spread` is set to `deny`. The rules' behavior was not compared with commit `63dbb09`, so the preset's rules may differ from anti-slop's rules at that commit.
 
 | anti-slop rule | Status |
 | --- | --- |
