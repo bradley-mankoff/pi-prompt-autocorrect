@@ -31,10 +31,10 @@ import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 
 /** One word from the prompt that looks like a path or symbol, with the real names close to it. */
-export type RealNameMatch = { word: string; names: string[] };
+export type RealNameMatch = { word: string; names: Array<string> };
 
 /** One real name, with the forms of it that a typed word is matched against. */
-type RealNameKeys = { name: string; keys: string[] };
+type RealNameKeys = { name: string; keys: Array<string> };
 
 /** What a command answered: its exit code, and the standard output it printed before it ended. */
 type CommandAnswer = { code: number; stdout: string };
@@ -137,24 +137,32 @@ const SWIFT_PROPERTY =
  * outside a git working tree has no names to offer, and a source that cannot answer subtracts
  * itself rather than failing the Fixer.
  */
-export async function closeRealNames(pi: ExtensionAPI, cwd: string, text: string): Promise<RealNameMatch[]> {
+export async function closeRealNames(pi: ExtensionAPI, cwd: string, text: string): Promise<Array<RealNameMatch>> {
 	const words = suspectWords(text);
-	if (words.length === 0) return [];
+
+	if (words.length === 0) {return [];}
+
 	const files = await gitFileNames(pi, cwd);
+
 	// No working tree means no real names: a scan of a folder outside a repo is unbounded and
 	// offers the Fixer nothing, so it is never started.
-	if (files === null) return [];
+	if (files === null) {return [];}
+
 	const symbols = await harvestedSymbolNames(pi, cwd);
 	const names = [...new Set([...files, ...symbols])];
-	const realNames: RealNameKeys[] = names.map((name) => ({ name, keys: matchKeys(name) }));
-	const matches: RealNameMatch[] = [];
+	const realNames: Array<RealNameKeys> = names.map((name) => ({ name, keys: matchKeys(name) }));
+	const matches: Array<RealNameMatch> = [];
 	const seen = new Set<string>();
+
 	for (const word of words) {
-		if (seen.has(word)) continue;
+		if (seen.has(word)) {continue;}
+
 		seen.add(word);
 		const close = closeNamesFor(normalise(word), realNames);
-		if (close.length > 0) matches.push({ word, names: close });
+
+		if (close.length > 0) {matches.push({ word, names: close });}
 	}
+
 	return matches;
 }
 
@@ -168,12 +176,13 @@ export async function closeRealNames(pi: ExtensionAPI, cwd: string, text: string
 async function commandAnswer(
 	pi: ExtensionAPI,
 	command: string,
-	args: string[],
+	args: Array<string>,
 	cwd: string,
 	timeout?: number,
 ): Promise<CommandAnswer | null> {
 	try {
 		const { code, stdout } = await pi.exec(command, args, { cwd, timeout });
+
 		return { code, stdout };
 	} catch {
 		return null;
@@ -187,10 +196,13 @@ async function commandAnswer(
  * every match from the files it could, so its output is used instead of thrown away over one
  * unreadable file. A run stopped at the harvest's timeout still carries the matches printed so far.
  */
-async function ripgrepOutput(pi: ExtensionAPI, args: string[], cwd: string): Promise<string | null> {
+async function ripgrepOutput(pi: ExtensionAPI, args: Array<string>, cwd: string): Promise<string | null> {
 	const answer = await commandAnswer(pi, "rg", args, cwd, HARVEST_TIMEOUT_MS);
-	if (answer === null) return null;
-	if (answer.code === 0 || answer.code === 2) return answer.stdout;
+
+	if (answer === null) {return null;}
+
+	if (answer.code === 0 || answer.code === 2) {return answer.stdout;}
+
 	return answer.code === 1 ? "" : null;
 }
 
@@ -199,14 +211,16 @@ async function ripgrepOutput(pi: ExtensionAPI, args: string[], cwd: string): Pro
  * null when git cannot list them, which is how a folder outside a git working tree answers.
  * `--others` is what makes a file the agent just wrote count.
  */
-async function gitFileNames(pi: ExtensionAPI, cwd: string): Promise<string[] | null> {
+async function gitFileNames(pi: ExtensionAPI, cwd: string): Promise<Array<string> | null> {
 	const answer = await commandAnswer(pi, "git", ["ls-files", "--cached", "--others", "--exclude-standard"], cwd);
-	if (answer === null || answer.code !== 0) return null;
+
+	if (answer === null || answer.code !== 0) {return null;}
+
 	return nonEmptyLines(answer.stdout);
 }
 
 /** The lines of `output` that hold something, trimmed. */
-function nonEmptyLines(output: string): string[] {
+function nonEmptyLines(output: string): Array<string> {
 	return output
 		.split("\n")
 		.map((line) => line.trim())
@@ -219,7 +233,7 @@ function nonEmptyLines(output: string): string[] {
  * seconds. A file that has disappeared since ripgrep read it offers nothing, and a repo with no
  * declarations answers with an empty list.
  */
-async function harvestedSymbolNames(pi: ExtensionAPI, cwd: string): Promise<string[]> {
+async function harvestedSymbolNames(pi: ExtensionAPI, cwd: string): Promise<Array<string>> {
 	const output = await ripgrepOutput(
 		pi,
 		[
@@ -234,107 +248,152 @@ async function harvestedSymbolNames(pi: ExtensionAPI, cwd: string): Promise<stri
 		],
 		cwd,
 	);
-	if (output === null) return [];
+
+	if (output === null) {return [];}
+
 	const names = new Set<string>();
+
 	for (const [path, lineNumbers] of matchedLines(output)) {
 		let text: string;
+
 		try {
 			text = readFileSync(join(cwd, path), "utf8");
 		} catch {
 			continue;
 		}
+
 		const lines = text.split("\n");
 		const extension = extensionOf(path);
+
 		for (const lineNumber of lineNumbers) {
 			const name = declaredNameAt(extension, lines, lineNumber - 1);
+
 			// A name too short to be a suspect word can never be matched, and only adds noise.
-			if (name !== undefined && normalise(name).length >= MIN_WORD_LENGTH) names.add(name);
+			if (name !== undefined && normalise(name).length >= MIN_WORD_LENGTH) {names.add(name);}
 		}
 	}
+
 	return [...names];
 }
 
 /** The line numbers ripgrep matched, grouped by the file they are in. */
-function matchedLines(output: string): Map<string, number[]> {
-	const byPath = new Map<string, number[]>();
+function matchedLines(output: string): Map<string, Array<number>> {
+	const byPath = new Map<string, Array<number>>();
+
 	for (const line of output.split("\n")) {
-		if (line.length === 0) continue;
+		if (line.length === 0) {continue;}
+
 		let event: unknown;
+
 		try {
 			event = JSON.parse(line);
 		} catch {
 			continue;
 		}
-		if (typeof event !== "object" || event === null) continue;
+
+		if (typeof event !== "object" || event === null) {continue;}
+
 		const { type, data } = event as { type?: unknown; data?: { path?: { text?: unknown }; line_number?: unknown } };
-		if (type !== "match" || typeof data?.path?.text !== "string" || typeof data.line_number !== "number") continue;
+
+		if (type !== "match" || typeof data?.path?.text !== "string" || typeof data.line_number !== "number") {continue;}
+
 		const numbers = byPath.get(data.path.text) ?? [];
 		numbers.push(data.line_number);
 		byPath.set(data.path.text, numbers);
 	}
+
 	return byPath;
 }
 
 /** The file extension of `path`, in lower case, or an empty string when it has none. */
 function extensionOf(path: string): string {
 	const dot = path.lastIndexOf(".");
+
 	return dot < 0 ? "" : path.slice(dot).toLowerCase();
 }
 
 /** The name the line at `index` declares in a file of `extension`, or none when it declares no name. */
-function declaredNameAt(extension: string, lines: string[], index: number): string | undefined {
+function declaredNameAt(extension: string, lines: Array<string>, index: number): string | undefined {
 	const line = lines[index];
-	if (line === undefined) return undefined;
-	if (TYPESCRIPT_EXTENSIONS.has(extension)) return typescriptNameAt(line, lines, index);
-	if (PYTHON_EXTENSIONS.has(extension)) return pythonNameAt(line, lines, index);
-	if (extension === ".swift") return swiftNameAt(line, lines, index);
+
+	if (line === undefined) {return undefined;}
+
+	if (TYPESCRIPT_EXTENSIONS.has(extension)) {return typescriptNameAt(line, lines, index);}
+
+	if (PYTHON_EXTENSIONS.has(extension)) {return pythonNameAt(line, lines, index);}
+
+	if (extension === ".swift") {return swiftNameAt(line, lines, index);}
+
 	return undefined;
 }
 
 /** The name one TypeScript or JavaScript line declares, or none. */
-function typescriptNameAt(line: string, lines: string[], index: number): string | undefined {
+function typescriptNameAt(line: string, lines: Array<string>, index: number): string | undefined {
 	const declaration = TYPESCRIPT_DECLARATION.exec(line) ?? TYPESCRIPT_BINDING.exec(line);
-	if (declaration !== null) return declaration[1];
+
+	if (declaration !== null) {return declaration[1];}
+
 	// A member is only a member when the block around it holds members. This is what keeps a
 	// function's parameters, which are `name: Type` lines too, out of the symbol list.
-	if (!opensObjectBody(enclosingOpener(lines, index))) return undefined;
+	if (!opensObjectBody(enclosingOpener(lines, index))) {return undefined;}
+
 	const property = TYPESCRIPT_PROPERTY.exec(line);
-	if (property !== null && !TYPESCRIPT_PROPERTY_KEYWORDS.has(property[1])) return property[1];
+
+	if (property !== null && !TYPESCRIPT_PROPERTY_KEYWORDS.has(property[1])) {return property[1];}
+
 	const field = TYPESCRIPT_FIELD.exec(line);
-	if (field !== null && !TYPESCRIPT_PROPERTY_KEYWORDS.has(field[1])) return field[1];
+
+	if (field !== null && !TYPESCRIPT_PROPERTY_KEYWORDS.has(field[1])) {return field[1];}
+
 	const method = TYPESCRIPT_METHOD.exec(line);
-	if (method !== null && !TYPESCRIPT_METHOD_KEYWORDS.has(method[1])) return method[1];
+
+	if (method !== null && !TYPESCRIPT_METHOD_KEYWORDS.has(method[1])) {return method[1];}
+
 	const signature = TYPESCRIPT_SIGNATURE.exec(line);
-	if (signature !== null && !TYPESCRIPT_METHOD_KEYWORDS.has(signature[1])) return signature[1];
+
+	if (signature !== null && !TYPESCRIPT_METHOD_KEYWORDS.has(signature[1])) {return signature[1];}
+
 	return TYPESCRIPT_QUOTED_KEY.exec(line)?.[1];
 }
 
 /** The name one Python line declares, or none. */
-function pythonNameAt(line: string, lines: string[], index: number): string | undefined {
+function pythonNameAt(line: string, lines: Array<string>, index: number): string | undefined {
 	const declaration = PYTHON_FUNCTION.exec(line) ?? PYTHON_CLASS.exec(line);
-	if (declaration !== null) return declaration[1];
+
+	if (declaration !== null) {return declaration[1];}
+
 	if (indentationOf(line) === 0) {
 		const binding = PYTHON_MODULE_BINDING.exec(line);
-		if (binding !== null) return binding[1];
+
+		if (binding !== null) {return binding[1];}
 	}
+
 	const selfBinding = PYTHON_SELF_BINDING.exec(line);
-	if (selfBinding !== null) return selfBinding[1];
+
+	if (selfBinding !== null) {return selfBinding[1];}
+
 	// An assignment inside a class body is a class attribute; one inside a function or a module's
 	// block is a local, so the block above the line decides.
 	const classBinding = PYTHON_CLASS_BINDING.exec(line);
-	if (classBinding !== null && opensPythonClassBody(enclosingOpener(lines, index))) return classBinding[1];
+
+	if (classBinding !== null && opensPythonClassBody(enclosingOpener(lines, index))) {return classBinding[1];}
+
 	return PYTHON_QUOTED_KEY.exec(line)?.[1];
 }
 
 /** The name one Swift line declares, or none. */
-function swiftNameAt(line: string, lines: string[], index: number): string | undefined {
+function swiftNameAt(line: string, lines: Array<string>, index: number): string | undefined {
 	const declaration = SWIFT_FUNCTION.exec(line) ?? SWIFT_TYPE.exec(line);
-	if (declaration !== null) return declaration[1];
+
+	if (declaration !== null) {return declaration[1];}
+
 	// A var or let inside a function is a local; inside a type's body it is a property.
 	const property = SWIFT_PROPERTY.exec(line);
+
 	if (property !== null && (indentationOf(line) === 0 || opensSwiftTypeBody(enclosingOpener(lines, index)))) {
 		return property[1];
 	}
+
 	return undefined;
 }
 
@@ -344,12 +403,15 @@ function indentationOf(line: string): number {
 }
 
 /** The nearest line above `index` with a smaller indentation, which opened its block, or none. */
-function enclosingOpener(lines: string[], index: number): string | undefined {
+function enclosingOpener(lines: Array<string>, index: number): string | undefined {
 	const indentation = indentationOf(lines[index]);
+
 	for (let above = index - 1; above >= 0; above -= 1) {
-		if (lines[above].trim().length === 0) continue;
-		if (indentationOf(lines[above]) < indentation) return lines[above].trim();
+		if (lines[above].trim().length === 0) {continue;}
+
+		if (indentationOf(lines[above]) < indentation) {return lines[above].trim();}
 	}
+
 	return undefined;
 }
 
@@ -361,21 +423,31 @@ function enclosingOpener(lines: string[], index: number): string | undefined {
  * counts as a member, so an indented line at the top of a file is not dropped.
  */
 function opensObjectBody(line: string | undefined): boolean {
-	if (line === undefined) return true;
+	if (line === undefined) {return true;}
+
 	const body = line.trimEnd();
-	if (!body.endsWith("{")) return false;
+
+	if (!body.endsWith("{")) {return false;}
+
 	const before = body.slice(0, -1).trimEnd();
-	if (/\b(?:class|interface|type|enum|namespace)\b/.test(before)) return true;
-	if (before === "" || before.endsWith("(") || before.endsWith("[") || before.endsWith(",")) return true;
-	if (before.endsWith("=") || before.endsWith(":") || /\breturn$/.test(before)) return true;
-	if (before.includes("=>") || before.endsWith(")")) return false;
-	if (/^(?:if|for|while|switch|catch|try|else|do|finally|function)\b/.test(before)) return false;
+
+	if (/\b(?:class|interface|type|enum|namespace)\b/.test(before)) {return true;}
+
+	if (before === "" || before.endsWith("(") || before.endsWith("[") || before.endsWith(",")) {return true;}
+
+	if (before.endsWith("=") || before.endsWith(":") || /\breturn$/.test(before)) {return true;}
+
+	if (before.includes("=>") || before.endsWith(")")) {return false;}
+
+	if (/^(?:if|for|while|switch|catch|try|else|do|finally|function)\b/.test(before)) {return false;}
+
 	return true;
 }
 
 /** Whether `line` opens a Swift type's body, which is where a var or let is a property. */
 function opensSwiftTypeBody(line: string | undefined): boolean {
-	if (line === undefined || !line.endsWith("{")) return false;
+	if (line === undefined || !line.endsWith("{")) {return false;}
+
 	return /^(?:@\w+(?:\([^)]*\))?\s+)*(?:(?:public|private|fileprivate|internal|open|final|indirect)\s+)*(?:class|struct|protocol|enum|extension|actor)\b/.test(
 		line,
 	);
@@ -391,27 +463,33 @@ function opensPythonClassBody(line: string | undefined): boolean {
  * long once case and separators are ignored. The edge punctuation of a sentence's word is dropped
  * first; a placeholder or any other token carrying a mark a name never has is left out.
  */
-function suspectWords(text: string): string[] {
-	const words: string[] = [];
+function suspectWords(text: string): Array<string> {
+	const words: Array<string> = [];
+
 	for (const raw of text.split(/\s+/)) {
 		const word = raw.replace(/^[^\w./-]+/, "").replace(/[^\w./-]+$/, "");
-		if (!/^[A-Za-z0-9_./-]+$/.test(word)) continue;
-		if (normalise(word).length < MIN_WORD_LENGTH) continue;
+
+		if (!/^[A-Za-z0-9_./-]+$/.test(word)) {continue;}
+
+		if (normalise(word).length < MIN_WORD_LENGTH) {continue;}
+
 		words.push(word);
 	}
+
 	return words;
 }
 
 /** The forms of `text` the match ignores: case, underscores, hyphens and dots all go. */
 function normalise(text: string): string {
-	return text.toLowerCase().replace(/[^a-z0-9]/g, "");
+	return text.toLowerCase().replaceAll(/[^a-z0-9]/g, "");
 }
 
 /** The forms of one real name a typed word may match: its path, its file name and its file stem. */
-function matchKeys(name: string): string[] {
+function matchKeys(name: string): Array<string> {
 	const base = name.slice(name.lastIndexOf("/") + 1);
 	const dot = base.lastIndexOf(".");
 	const stem = dot > 0 ? base.slice(0, dot) : base;
+
 	return [...new Set([name, base, stem].map(normalise).filter((key) => key.length > 0))];
 }
 
@@ -424,14 +502,18 @@ function toleranceFor(query: string): number {
 }
 
 /** The real names close to one normalised word, nearest first and at most `MAX_NAMES` of them. */
-function closeNamesFor(query: string, realNames: RealNameKeys[]): string[] {
+function closeNamesFor(query: string, realNames: Array<RealNameKeys>): Array<string> {
 	const tolerance = toleranceFor(query);
-	const close: { name: string; distance: number }[] = [];
+	const close: Array<{ name: string; distance: number }> = [];
+
 	for (const { name, keys } of realNames) {
 		let distance = tolerance + 1;
-		for (const key of keys) distance = Math.min(distance, editDistance(query, key, tolerance));
-		if (distance <= tolerance) close.push({ name, distance });
+
+		for (const key of keys) {distance = Math.min(distance, editDistance(query, key, tolerance));}
+
+		if (distance <= tolerance) {close.push({ name, distance });}
 	}
+
 	return close
 		.sort((left, right) => left.distance - right.distance || left.name.localeCompare(right.name))
 		.slice(0, MAX_NAMES)
@@ -444,15 +526,20 @@ function closeNamesFor(query: string, realNames: RealNameKeys[]): string[] {
  * missing or extra letters still match.
  */
 function editDistance(left: string, right: string, limit: number): number {
-	if (Math.abs(left.length - right.length) > limit) return limit + 1;
+	if (Math.abs(left.length - right.length) > limit) {return limit + 1;}
+
 	let previous = Array.from({ length: right.length + 1 }, (_, index) => index);
+
 	for (let i = 1; i <= left.length; i += 1) {
 		const current = [i];
+
 		for (let j = 1; j <= right.length; j += 1) {
 			const cost = left[i - 1] === right[j - 1] ? 0 : 1;
 			current.push(Math.min(previous[j] + 1, current[j - 1] + 1, previous[j - 1] + cost));
 		}
+
 		previous = current;
 	}
+
 	return previous[right.length];
 }

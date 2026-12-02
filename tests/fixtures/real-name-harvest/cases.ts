@@ -10,7 +10,7 @@
 export type TypoCase = { typed: string; realName: string };
 
 /** TypeScript: a class and its members, an interface, a type, a top-level function and a const. */
-export const typescriptTypoCases: TypoCase[] = [
+export const typescriptTypoCases: Array<TypoCase> = [
 	{ typed: "PromptStroe", realName: "PromptStore" },
 	{ typed: "promptrecrod", realName: "PromptRecord" },
 	{ typed: "PromptFiltr", realName: "PromptFilter" },
@@ -23,7 +23,7 @@ export const typescriptTypoCases: TypoCase[] = [
 ];
 
 /** JavaScript: an object literal's methods, properties and the binding that holds it. */
-export const javaScriptTypoCases: TypoCase[] = [
+export const javaScriptTypoCases: Array<TypoCase> = [
 	{ typed: "renderPromtBadge", realName: "renderPromptBadge" },
 	{ typed: "sidbarHeading", realName: "sidebarHeading" },
 	{ typed: "emptyArchveNotice", realName: "emptyArchiveNotice" },
@@ -31,7 +31,7 @@ export const javaScriptTypoCases: TypoCase[] = [
 ];
 
 /** Python: a class with attributes and a method, an instance attribute, a function and dict keys. */
-export const pythonTypoCases: TypoCase[] = [
+export const pythonTypoCases: Array<TypoCase> = [
 	{ typed: "PromptArchiv", realName: "PromptArchive" },
 	{ typed: "collectArchivedPrompt", realName: "collect_archived_prompts" },
 	{ typed: "archive_buckt", realName: "archive_bucket" },
@@ -44,7 +44,7 @@ export const pythonTypoCases: TypoCase[] = [
 ];
 
 /** Swift: a struct with properties and a method, and a top-level function. */
-export const swiftTypoCases: TypoCase[] = [
+export const swiftTypoCases: Array<TypoCase> = [
 	{ typed: "PromptBadg", realName: "PromptBadge" },
 	{ typed: "BADGECOLOUR", realName: "badgeColour" },
 	{ typed: "accessibilityLable", realName: "accessibilityLabel" },

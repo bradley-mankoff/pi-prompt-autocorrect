@@ -9,13 +9,13 @@ export interface PromptRecord {
 export type PromptFilter = (record: PromptRecord) => boolean;
 
 export class PromptStore {
-	private cachedRecords: PromptRecord[] = [];
+	private cachedRecords: Array<PromptRecord> = [];
 
-	constructor(records: PromptRecord[]) {
+	constructor(records: Array<PromptRecord>) {
 		this.cachedRecords = records;
 	}
 
-	loadStoredPrompts(): PromptRecord[] {
+	loadStoredPrompts(): Array<PromptRecord> {
 		return this.cachedRecords;
 	}
 

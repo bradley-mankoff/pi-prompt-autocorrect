@@ -14,16 +14,11 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSy
 import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
-import { fileURLToPath, pathToFileURL } from "node:url";
-import {
-	javaScriptTypoCases,
-	pythonTypoCases,
-	swiftTypoCases,
-	typescriptTypoCases,
-	type TypoCase,
-} from "./fixtures/real-name-harvest/cases.ts";
+import { pathToFileURL } from "node:url";
+import { javaScriptTypoCases, pythonTypoCases, swiftTypoCases, typescriptTypoCases } from './fixtures/real-name-harvest/cases.ts';
+import type { TypoCase } from './fixtures/real-name-harvest/cases.ts';
 
-const root = join(dirname(fileURLToPath(import.meta.url)), "..");
+const root = join(import.meta.dirname, "..");
 const extension = join(root, "extensions", "prompterize.ts");
 const testProvider = join(root, "tests", "fixtures", "prompterize-test-provider.ts");
 const harvestFixture = join(root, "tests", "fixtures", "real-name-harvest");
@@ -73,7 +68,7 @@ type Request = {
 	reasoning: string | null;
 	sessionId: string | null;
 	system: string;
-	messages: string[];
+	messages: Array<string>;
 };
 
 /** A git repo a test runs pi in, with the facts the Correction log should record about it. */
@@ -103,7 +98,7 @@ type Workspace = {
 type WorkspaceOptions = {
 	settings?: Record<string, unknown>;
 	remote?: string | null;
-	files?: string[];
+	files?: Array<string>;
 	sources?: Record<string, string>;
 };
 
@@ -111,20 +106,22 @@ type WorkspaceOptions = {
 const TEST_REMOTE = "https://example.com/boss/pi-prompterize-test.git";
 
 /** Every workspace this file made, removed once its tests are done. */
-const workspaces: Workspace[] = [];
+const workspaces: Array<Workspace> = [];
 
 /** Every folder outside a git repo this file made, removed once its tests are done. */
-const outsideDirs: string[] = [];
+const outsideDirs: Array<string> = [];
 
 after(() => {
-	for (const workspace of workspaces) rmSync(workspace.dir, { recursive: true, force: true });
-	for (const dir of outsideDirs) rmSync(dir, { recursive: true, force: true });
+	for (const workspace of workspaces) {rmSync(workspace.dir, { recursive: true, force: true });}
+
+	for (const dir of outsideDirs) {rmSync(dir, { recursive: true, force: true });}
 });
 
 /** Run one git command in a test's repo and return its trimmed stdout, failing the test when git fails. */
-function git(cwd: string, args: string[]): string {
+function git(cwd: string, args: Array<string>): string {
 	const result = spawnSync("git", args, { cwd, encoding: "utf8" });
 	assert.equal(result.status, 0, `git ${args.join(" ")} failed: ${result.stderr}`);
+
 	return result.stdout.trim();
 }
 
@@ -139,25 +136,32 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
 	// The log exists, empty, from the start: a test reads it before any request is written, so a
 	// missing file stays a fault instead of answering the same as no request.
 	writeFileSync(log, "");
-	if (options.settings !== undefined) writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));
+
+	if (options.settings !== undefined) {writeFileSync(join(agentDir, "settings.json"), JSON.stringify(options.settings));}
+
 	writeFileSync(join(dir, "README.md"), "# a temporary repo\n");
 	// The test's own folders and log stay out of the paths and declarations the Fixer reads, as a
 	// repo's build output would be ignored.
 	writeFileSync(join(dir, ".gitignore"), ["home/", "pi-agent/", "data/", "bin/", "worktree/", "requests.jsonl", ""].join("\n"));
 	// Each file a test names is a tracked real name, so the Fixer may offer it to its model.
 	const files = options.files ?? [];
+
 	for (const file of files) {
 		mkdirSync(dirname(join(dir, file)), { recursive: true });
 		writeFileSync(join(dir, file), "// a real file in the temporary repo\n");
 	}
+
 	// Each source file carries the declarations a test wants the harvest to read.
 	for (const [file, text] of Object.entries(options.sources ?? {})) {
 		mkdirSync(dirname(join(dir, file)), { recursive: true });
 		writeFileSync(join(dir, file), text);
 	}
+
 	git(dir, ["init", "--quiet", "--initial-branch=main"]);
 	const remote = options.remote === undefined ? TEST_REMOTE : options.remote;
-	if (remote !== null) git(dir, ["remote", "add", "origin", remote]);
+
+	if (remote !== null) {git(dir, ["remote", "add", "origin", remote]);}
+
 	git(dir, ["add", "README.md", ".gitignore", ...files, ...Object.keys(options.sources ?? {})]);
 	git(dir, [
 		"-c",
@@ -169,16 +173,19 @@ function makeWorkspace(options: WorkspaceOptions = {}): Workspace {
 		"-m",
 		"the code as it was when the prompt was typed",
 	]);
+
 	const repo = {
 		path: git(dir, ["rev-parse", "--show-toplevel"]),
 		remote: remote ?? "",
 		commit: git(dir, ["rev-parse", "HEAD"]),
 	};
+
 	// Made after the commit, so the command a test writes is never one of the tracked files.
 	const bin = join(dir, "bin");
 	mkdirSync(bin, { recursive: true });
 	const workspace = { dir, home, agentDir, bin, data: join(dir, "data"), log, repo };
 	workspaces.push(workspace);
+
 	return workspace;
 }
 
@@ -213,6 +220,7 @@ function runPi(workspace: Workspace, prompt: string, env: Record<string, string 
 		encoding: "utf8",
 		env: piEnv(workspace, env),
 	});
+
 	return { status: result.status, stdout: result.stdout, stderr: result.stderr };
 }
 
@@ -227,29 +235,37 @@ async function runRpc(
 			cwd: workspace.dir,
 			env: piEnv(workspace, env),
 		});
+
 		let stdout = "";
 		let stderr = "";
 		let buffer = "";
 		let settled = false;
+
 		const timer = setTimeout(() => {
 			child.kill("SIGKILL");
 			reject(new Error(`the RPC session did not settle: ${stderr}`));
 		}, 30_000);
+
 		child.stdout.setEncoding("utf8");
 		child.stdout.on("data", (chunk: string) => {
 			stdout += chunk;
 			buffer += chunk;
 			let newline: number;
+
 			while ((newline = buffer.indexOf("\n")) >= 0) {
 				const line = buffer.slice(0, newline);
 				buffer = buffer.slice(newline + 1);
-				if (!line.trim()) continue;
+
+				if (!line.trim()) {continue;}
+
 				let record: { type?: string };
+
 				try {
 					record = JSON.parse(line) as { type?: string };
 				} catch {
 					continue;
 				}
+
 				if (record.type === "agent_settled" && !settled) {
 					settled = true;
 					child.stdin.end();
@@ -266,10 +282,13 @@ async function runRpc(
 		});
 		child.on("close", (status) => {
 			clearTimeout(timer);
+
 			if (!settled) {
 				reject(new Error(`the RPC session closed before it settled: ${stderr}`));
+
 				return;
 			}
+
 			resolve({ status, stdout, stderr });
 		});
 		child.stdin.write(`${JSON.stringify({ id: "1", type: "prompt", message: prompt })}\n`);
@@ -277,7 +296,7 @@ async function runRpc(
 }
 
 /** Every request the test provider wrote, in order. */
-function requests(workspace: Workspace): Request[] {
+function requests(workspace: Workspace): Array<Request> {
 	return readFileSync(workspace.log, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -285,11 +304,11 @@ function requests(workspace: Workspace): Request[] {
 }
 
 /** The requests that reached one provider, which stands for one of the two models. */
-const reached = (workspace: Workspace, provider: string): Request[] =>
+const reached = (workspace: Workspace, provider: string): Array<Request> =>
 	requests(workspace).filter((request) => request.provider === provider);
 
 /** The placeholders one text carries, in the order they appear. */
-const placeholdersIn = (text: string): string[] => text.match(/⟦prompterize:[0-9a-f]+:\d+⟧/g) ?? [];
+const placeholdersIn = (text: string): Array<string> => text.match(/⟦prompterize:[0-9a-f]+:\d+⟧/g) ?? [];
 
 /** One Fixer record, as the Bead names its fields. */
 type FixerRecord = {
@@ -305,7 +324,7 @@ type FixerRecord = {
 	outcome: string;
 	original: string;
 	fixed: string;
-	changes: ({ from: string; to: string } | { word: string; possibly: string[] })[];
+	changes: Array<{ from: string; to: string } | { word: string; possibly: Array<string> }>;
 	error?: string;
 };
 
@@ -314,7 +333,7 @@ type QuestionRoundRecord = {
 	id: string;
 	fixerRecordId?: string;
 	prompt: string;
-	questions: string[];
+	questions: Array<string>;
 	answers: string;
 	repoPath: string;
 	remote: string;
@@ -328,7 +347,7 @@ type CorrectionRecord = FixerRecord | QuestionRoundRecord;
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "corrections.jsonl");
 
 /** Every record in the Correction log at `path`, in the order it was written. */
-function correctionRecords(path: string): CorrectionRecord[] {
+function correctionRecords(path: string): Array<CorrectionRecord> {
 	return readFileSync(path, "utf8")
 		.split("\n")
 		.filter(Boolean)
@@ -336,11 +355,11 @@ function correctionRecords(path: string): CorrectionRecord[] {
 }
 
 /** The Fixer records in the Correction log at `path`, in the order they were written. */
-const fixerRecords = (path: string): FixerRecord[] =>
+const fixerRecords = (path: string): Array<FixerRecord> =>
 	correctionRecords(path).filter((record): record is FixerRecord => "outcome" in record);
 
 /** The Question round records in the Correction log at `path`, in the order they were written. */
-const questionRoundRecords = (path: string): QuestionRoundRecord[] =>
+const questionRoundRecords = (path: string): Array<QuestionRoundRecord> =>
 	correctionRecords(path).filter((record): record is QuestionRoundRecord => "questions" in record);
 
 /**
@@ -363,9 +382,11 @@ test("a typed prompt with typos reaches the main model as the Fixer's fixed text
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
 	const fixed = "Please fix the bug in the parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -377,9 +398,11 @@ test("a typed prompt with typos reaches the main model as the Fixer's fixed text
 
 test("a typed prompt carries the Clarity note, which tells the main agent when to act and when to ask", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
@@ -400,9 +423,11 @@ test("a typed prompt carries the Clarity note, which tells the main agent when t
 test("a typed prompt starting with * reaches the main model with the * stripped and no Fixer call or Clarity note", () => {
 	const workspace = makeWorkspace();
 	const typed = "*pleas fix teh bug in teh parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
 	const main = reached(workspace, "prompterize-test");
@@ -414,9 +439,11 @@ test("a typed prompt starting with * reaches the main model with the * stripped 
 test("a slash command reaches pi untouched, with no Fixer call and no Clarity note", () => {
 	const workspace = makeWorkspace();
 	const typed = "/model opencode-go/deepseek-v4.1-flash";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "fixed", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
 	const main = reached(workspace, "prompterize-test");
@@ -428,9 +455,11 @@ test("a slash command reaches pi untouched, with no Fixer call and no Clarity no
 test("a prompt from RPC is not sent to the Fixer and carries no Clarity note", async () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug from rpc";
+
 	const run = await runRpc(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug from RPC.", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
 	const main = reached(workspace, "prompterize-test");
@@ -442,10 +471,12 @@ test("a prompt from RPC is not sent to the Fixer and carries no Clarity note", a
 test("a prompt sent by another extension is not sent to the Fixer and carries no Clarity note", async () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug from an extension";
+
 	const run = await runRpc(workspace, "/prompterize-test-extension", {
 		PROMPTERIZE_TEST_EXTENSION_TEXT: typed,
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug from an extension.", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
 	const main = reached(workspace, "prompterize-test");
@@ -467,9 +498,11 @@ test("when the Fixer's model call fails, the prompt reaches the main model uncha
 
 test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1);
@@ -479,9 +512,11 @@ test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default"
 
 test("the Fixer's model call carries the pi session's id, which opencode's providers need to route it", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -491,9 +526,11 @@ test("the Fixer's model call carries the pi session's id, which opencode's provi
 test("the Fixer's model and thinking level come from the prompterize settings", () => {
 	const settings = { prompterize: { fixer: { model: "opencode-go/flash", thinkingLevel: "high" } } };
 	const workspace = makeWorkspace({ settings });
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1);
@@ -505,9 +542,11 @@ test("turning the Fixer off sends typed prompts to the main model unchanged, wit
 	const settings = { prompterize: { fixer: { enabled: false } } };
 	const workspace = makeWorkspace({ settings });
 	const typed = "pleas fix teh bug in teh parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 0, "the Fixer was not called");
 	const main = reached(workspace, "prompterize-test");
@@ -521,9 +560,11 @@ test("turning the Clarity note off leaves the Fixer fixing typed prompts", () =>
 	const workspace = makeWorkspace({ settings });
 	const typed = "pleas fix teh bug in teh parser";
 	const fixed = "Please fix the bug in the parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(reached(workspace, "opencode-go").length, 1, "the Fixer still ran");
 	const main = reached(workspace, "prompterize-test");
@@ -534,9 +575,11 @@ test("turning the Clarity note off leaves the Fixer fixing typed prompts", () =>
 
 test("the Fixer's instructions tell its model to fix typos and change nothing else", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1);
@@ -588,9 +631,11 @@ const protectedSpanFixes = JSON.stringify([
 
 test("code fences, inline code, blockquote lines, URLs and @ references reach the main model byte for byte, while typos around them are fixed", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, typedWithProtectedSpans, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
@@ -602,10 +647,12 @@ test("a fixed prompt appends one Fixer record to the Correction log under XDG_DA
 	const typed = "pleas fix teh bug in teh parser";
 	const fixed = "Please fix the bug in the parser";
 	const before = Date.now();
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 		PROMPTERIZE_TEST_FIX_DELAY_MS: "50",
 	});
+
 	const after = Date.now();
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
@@ -637,9 +684,11 @@ test("a fixed prompt appends one Fixer record to the Correction log under XDG_DA
 test("a prompt the Fixer left as it was is logged with outcome unchanged", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: typed, changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	assert.equal(records.length, 1);
@@ -649,13 +698,17 @@ test("a prompt the Fixer left as it was is logged with outcome unchanged", () =>
 
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {
 	const workspace = makeWorkspace();
+
 	const first = runPi(workspace, "pleas fix teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
+
 	assert.equal(first.status, 0, first.stderr);
+
 	const second = runPi(workspace, "pleas fix teh reader", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the reader", changes: parserFixes }),
 	});
+
 	assert.equal(second.status, 0, second.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	const originals = records.map((record) => record.original);
@@ -664,9 +717,11 @@ test("each Fixer run appends its own line, so the log keeps every run in order",
 
 test("a failed Fixer call is logged with outcome error and the error's message", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX_FAILURE: "the Fixer's model is down",
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	assert.equal(records.length, 1);
@@ -676,10 +731,12 @@ test("a failed Fixer call is logged with outcome error and the error's message",
 
 test("the Correction log falls back to ~/.local/share when XDG_DATA_HOME is unset", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		XDG_DATA_HOME: undefined,
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(join(workspace.home, ".local", "share", "pi-prompterize", "corrections.jsonl"));
 	assert.equal(records.length, 1);
@@ -688,13 +745,17 @@ test("the Correction log falls back to ~/.local/share when XDG_DATA_HOME is unse
 
 test("a skipped prompt and a slash command are not logged", () => {
 	const workspace = makeWorkspace();
+
 	const skipped = runPi(workspace, "*pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
+
 	assert.equal(skipped.status, 0, skipped.stderr);
+
 	const command = runPi(workspace, "/model prompterize-test/main", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
 	});
+
 	assert.equal(command.status, 0, command.stderr);
 	assert.equal(existsSync(correctionLog(workspace)), false, "neither prompt wrote a Fixer record");
 });
@@ -702,9 +763,11 @@ test("a skipped prompt and a slash command are not logged", () => {
 test("a repo with no git remote logs the remote as empty and lets the fixed prompt through", () => {
 	const workspace = makeWorkspace({ remote: null });
 	const fixed = "Please fix the bug in the parser";
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	assert.equal(records.length, 1);
@@ -719,10 +782,12 @@ test("a Correction log that cannot be written leaves the prompt to go on", () =>
 	const blocked = join(workspace.dir, "blocked-data-home");
 	writeFileSync(blocked, "a file where the data home's folder should be\n");
 	const fixed = "Please fix the bug in the parser";
+
 	const run = runPi(workspace, "pleas fix teh bug in teh parser", {
 		XDG_DATA_HOME: blocked,
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: bugFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assert.equal(existsSync(join(blocked, "pi-prompterize")), false, "the log could not be written");
 	const main = reached(workspace, "prompterize-test");
@@ -731,13 +796,16 @@ test("a Correction log that cannot be written leaves the prompt to go on", () =>
 
 test("the Fixer's model sees a placeholder in place of each protected span and never the span itself", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, typedWithProtectedSpans, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
 	const request = fixer[0].messages.at(-1) ?? "";
+
 	const spans = [
 		"`tehConfig`",
 		["```ts", "const teh = 1;", "```"].join("\n"),
@@ -745,9 +813,11 @@ test("the Fixer's model sees a placeholder in place of each protected span and n
 		"https://example.com/docs/teh-config",
 		"@src/teh-config.ts",
 	];
+
 	for (const span of spans) {
 		assert.equal(request.includes(span), false, `the Fixer's model did not see ${JSON.stringify(span)}`);
 	}
+
 	assert.equal(placeholdersIn(request).length, spans.length, "each span became its own placeholder");
 });
 
@@ -773,9 +843,11 @@ const placeholderMishandlings = [
 for (const { mutation, verb } of placeholderMishandlings) {
 	test(`a Fixer reply that ${verb} a placeholder is rejected, so the prompt goes on as typed and the Correction log records error`, () => {
 		const workspace = makeWorkspace();
+
 		const run = runPi(workspace, typedWithProtectedSpans, {
 			PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION: mutation,
 		});
+
 		assert.equal(run.status, 0, run.stderr);
 		const main = reached(workspace, "prompterize-test");
 		assert.equal(main.length, 1, "the prompt reached the main model once");
@@ -822,16 +894,19 @@ My response:`;
 
 test("a reply that drops a pi-quote-clipboard line its changes list does not name is rejected, so the prompt reaches the main model as built", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, quoteWithEmptyResponse, {
 		// The logged model's rewrite: the blank line and the "My response:" label it dropped.
 		PROMPTERIZE_TEST_FIX_UNREPORTED: JSON.stringify([{ from: "\n\nMy response:", to: "" }]),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assertRejectedAsUnreported(workspace, quoteWithEmptyResponse, /My response:/);
 });
 
 test("a reply that drops the Responding to: label from a long pi-quote-clipboard prompt is rejected the same way", () => {
 	const workspace = makeWorkspace();
+
 	const run = runPi(workspace, quoteWithLongReply, {
 		// The logged model's rewrite: the label before the quote and the response label after it.
 		PROMPTERIZE_TEST_FIX_UNREPORTED: JSON.stringify([
@@ -839,6 +914,7 @@ test("a reply that drops the Responding to: label from a long pi-quote-clipboard
 			{ from: "\n\nMy response:", to: "" },
 		]),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assertRejectedAsUnreported(workspace, quoteWithLongReply, /Responding to:/);
 });
@@ -873,9 +949,11 @@ test("a pi-quote-clipboard prompt with a reply typed after My response: is fixed
 test("a reply that deletes a line its changes list does not name is rejected, so the prompt reaches the main model as typed", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh parser\nand keep the reader";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assertRejectedAsUnreported(workspace, typed, /and keep the reader/);
 });
@@ -883,9 +961,11 @@ test("a reply that deletes a line its changes list does not name is rejected, so
 test("a reply whose only difference is an unlisted whitespace change is rejected, so the prompt reaches the main model as typed", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh parser";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix  teh parser", changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	assertRejectedAsUnreported(workspace, typed, /where the reply has " "/);
 });
@@ -897,18 +977,21 @@ test("a reply whose only difference is an unlisted whitespace change is rejected
  */
 
 /** The lines of a Fixer request's system prompt that carry `word` beside `name`, so a test can see the pair without fixing the section's format. */
-const linesBeside = (system: string, word: string, name: string): string[] =>
+const linesBeside = (system: string, word: string, name: string): Array<string> =>
 	system.split("\n").filter((line) => line.includes(word) && line.includes(name));
 
 test("matching real names ignores case, underscores, hyphens and dots and tolerates small spelling errors", () => {
 	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
 	const typed = "fix authsession, Auth.Session, auth_sesion and src/auth-sesion.ts please";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: typed, changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+
 	// Each word is close to src/auth-session.ts once case and separators are ignored and one letter
 	// is allowed to be wrong: authsession has no separators at all, Auth.Session carries a dot and
 	// capitals, auth_sesion an underscore and a missing s, and src/auth-sesion.ts a missing s.
@@ -925,17 +1008,22 @@ test("the Fixer's model request carries only the close real names, never the who
 	const files = ["src/auth-session.ts", "src/unrelated-widget.ts", "docs/notes.md"];
 	const workspace = makeWorkspace({ files });
 	const typed = "fix the authsession check";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "fix the auth-session.ts check", changes: [{ from: "authsession", to: "auth-session.ts" }] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
 	assert.equal(linesBeside(fixer[0].system, "authsession", "src/auth-session.ts").length, 1, "the close real name is given to the Fixer's model");
+
 	for (const name of ["README.md", ...files]) {
-		if (name === "src/auth-session.ts") continue;
+		if (name === "src/auth-session.ts") {continue;}
+
 		assert.equal(fixer[0].system.includes(name), false, `a real name no typed word is close to stays out of the request: ${name}`);
 	}
+
 	assert.deepEqual(fixer[0].messages, [typed], "the request carries the typed prompt and no conversation");
 });
 
@@ -943,6 +1031,7 @@ test("a misspelled file path in a typed prompt reaches the main model as the rea
 	const workspace = makeWorkspace({ files: ["src/auth-session.ts", "src/parser.ts"] });
 	const typed = "pleas fix the bug in src/auth-sesion.ts";
 	const fixed = "Please fix the bug in src/auth-session.ts";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: fixed,
@@ -952,6 +1041,7 @@ test("a misspelled file path in a typed prompt reaches the main model as the rea
 			],
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -972,18 +1062,22 @@ test("a word with several close matches and no confident one reaches the main mo
 	const workspace = makeWorkspace({ files: closeAuthNames });
 	const typed = "check the authsesion flow";
 	const hinted = "check the authsesion (possibly src/auth-session.ts or src/auth-sessions.ts) flow";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: hinted,
 			changes: [{ word: "authsesion", possibly: closeAuthNames }],
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+
 	for (const name of closeAuthNames) {
 		assert.equal(linesBeside(fixer[0].system, "authsesion", name).length, 1, `the Fixer's model saw ${name} beside the word it may be close to`);
 	}
+
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
 	assert.equal(main[0].messages.at(-1), hinted, "the word stays as typed, followed by the possibly hint");
@@ -994,16 +1088,19 @@ test("a word with several close matches and no confident one reaches the main mo
 test("each change and each possibly hint, with its matches, appears in the Fixer record's list of changes", () => {
 	const workspace = makeWorkspace({ files: closeAuthNames });
 	const typed = "pleas check the authsesion flow";
+
 	const changes = [
 		{ from: "pleas", to: "Please" },
 		{ word: "authsesion", possibly: closeAuthNames },
 	];
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: "Please check the authsesion (possibly src/auth-session.ts or src/auth-sessions.ts) flow",
 			changes,
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	assert.equal(records.length, 1, "the run wrote one Fixer record");
@@ -1014,9 +1111,11 @@ test("each change and each possibly hint, with its matches, appears in the Fixer
 test("the Fixer's instructions tell its model to map a confidently meant word to its real name and otherwise to use a possibly hint, never likely", () => {
 	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
 	const typed = "check the authsession flow";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: typed, changes: [] }),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1036,9 +1135,10 @@ test("the Fixer's instructions tell its model to map a confidently meant word to
  */
 
 /** The real names the Fixer's model was offered for `word`, nearest first. */
-function namesBeside(system: string, word: string): string[] {
+function namesBeside(system: string, word: string): Array<string> {
 	const prefix = `- ${word}: `;
 	const line = system.split("\n").find((text) => text.startsWith(prefix));
+
 	return line === undefined ? [] : line.slice(prefix.length).split(", ");
 }
 
@@ -1048,11 +1148,12 @@ function fixerSystemFor(workspace: Workspace, typed: string, cwd = workspace.dir
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+
 	return fixer[0].system;
 }
 
 /** Assert that each typo case's real name is the first name offered for the word typed. */
-function assertRightNamesRankFirst(system: string, cases: TypoCase[]): void {
+function assertRightNamesRankFirst(system: string, cases: Array<TypoCase>): void {
 	for (const { typed, realName } of cases) {
 		assert.equal(namesBeside(system, typed)[0], realName, `the first real name offered for ${typed}`);
 	}
@@ -1097,8 +1198,10 @@ test("a symbol declared in a tracked file is offered to the Fixer's model, and t
 	const workspace = makeWorkspace({
 		sources: { "src/users.ts": "export function getUserById(id: string): string {\n\treturn id;\n}\n" },
 	});
+
 	const typed = "pleas fix the getuserbyid call";
 	const fixed = "Please fix the getUserById call";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: fixed,
@@ -1108,6 +1211,7 @@ test("a symbol declared in a tracked file is offered to the Fixer's model, and t
 			],
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1123,14 +1227,18 @@ test("a symbol declared in a tracked file is offered to the Fixer's model, and t
 
 test("a half-remembered long symbol with several close declarations reaches the main model unchanged, followed by a possibly hint naming them", () => {
 	const symbols = ["loadPromptCatalogFromDisk", "loadPromptCatalogFromDir", "loadPromptCatalogFromUrl"];
+
 	const sources = {
 		"src/catalog.ts":
 			symbols.map((name) => `export function ${name}(): string[] {\n\treturn [];\n}`).join("\n\n") + "\n",
 	};
+
 	const workspace = makeWorkspace({ sources });
 	const typed = "check the loadpromptcatalogfrom path";
+
 	const hinted =
 		"check the loadpromptcatalogfrom (possibly loadPromptCatalogFromDir or loadPromptCatalogFromUrl or loadPromptCatalogFromDisk) path";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: hinted,
@@ -1142,6 +1250,7 @@ test("a half-remembered long symbol with several close declarations reaches the 
 			],
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1173,6 +1282,7 @@ test("a session in a git worktree harvests the declarations in that worktree", (
 	const workspace = makeWorkspace({
 		sources: { "src/main-helper.ts": "export function mainCheckoutHelper(): string {\n\treturn \"main\";\n}\n" },
 	});
+
 	const worktree = join(workspace.dir, "worktree");
 	git(workspace.dir, ["worktree", "add", "--detach", worktree, "HEAD"]);
 	const file = join(worktree, "src", "worktree-helper.ts");
@@ -1204,8 +1314,10 @@ test("a repo with one unreadable file still harvests the declarations in the fil
 			"src/unreadable.ts": "export function secretHelperName(): string {\n\treturn \"secret\";\n}\n",
 		},
 	});
+
 	const unreadable = join(workspace.dir, "src", "unreadable.ts");
 	chmodSync(unreadable, 0o000);
+
 	try {
 		const system = fixerSystemFor(workspace, "check the goodHelerName call");
 		assert.equal(
@@ -1228,12 +1340,14 @@ test("a session in a folder outside a git repo does not scan it for declarations
 	writeFileSync(join(workspace.bin, "rg"), `#!/bin/sh\necho ran >> ${marker}\nexit 1\n`, { mode: 0o755 });
 	const typed = "fix the someting call";
 	const fixed = "fix the something call";
+
 	const run = runPi(
 		workspace,
 		typed,
 		{ PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "someting", to: "something" }] }) },
 		outside,
 	);
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1258,10 +1372,12 @@ test("a harvest that cannot run falls back to git's tracked paths, and the fixed
 		files: ["src/auth-session.ts"],
 		sources: { "src/session-store.ts": "export function renewSessionToken(): string {\n\treturn \"token\";\n}\n" },
 	});
+
 	// A command whose interpreter is absent fails to start, exactly as an uninstalled ripgrep does,
 	// so the harvest takes the path a repo without ripgrep takes.
 	writeFileSync(join(workspace.bin, "rg"), "#!/nonexistent/rg\n", { mode: 0o755 });
 	const fixed = "Please fix the auth-session.ts check";
+
 	const run = runPi(workspace, "pleas fix the authsesion check", {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: fixed,
@@ -1271,6 +1387,7 @@ test("a harvest that cannot run falls back to git's tracked paths, and the fixed
 			],
 		}),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1289,14 +1406,17 @@ test("a path from git and a declaration harvested from a file are offered in the
 		files: ["src/auth-session.ts"],
 		sources: { "src/token-store.ts": "export function refreshAuthToken(): string {\n\treturn \"token\";\n}\n" },
 	});
+
 	const typed = "fix authsesion in refreshauthtoken";
 	const fixed = "fix auth-session.ts in refreshAuthToken";
+
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "authsesion", to: "auth-session.ts" },
 			{ from: "refreshauthtoken", to: "refreshAuthToken" },
 		]),
 	});
+
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
@@ -1331,7 +1451,7 @@ type PiSdk = {
 	createAgentSession(options: Record<string, unknown>): Promise<{ session: SdkSession }>;
 	DefaultResourceLoader: new (options: Record<string, unknown>) => {
 		reload(): Promise<void>;
-		getExtensions(): { errors: unknown[] };
+		getExtensions(): { errors: Array<unknown> };
 	};
 	SessionManager: { inMemory(cwd: string): unknown };
 	SettingsManager: { create(cwd: string, agentDir: string): unknown };
@@ -1350,19 +1470,25 @@ function piPackageRoot(): string {
 		.split(delimiter)
 		.map((directory) => join(directory, "pi"))
 		.find((path) => existsSync(path));
-	if (bin === undefined) throw new Error("pi is not on PATH");
+
+	if (bin === undefined) {throw new Error("pi is not on PATH");}
+
 	for (let directory = dirname(realpathSync(bin)); ; directory = dirname(directory)) {
 		const manifest = join(directory, "package.json");
+
 		if (existsSync(manifest)) {
 			const { name } = JSON.parse(readFileSync(manifest, "utf8")) as { name?: string };
-			if (name === "@earendil-works/pi-coding-agent") return directory;
+
+			if (name === "@earendil-works/pi-coding-agent") {return directory;}
 		}
-		if (dirname(directory) === directory) throw new Error(`the package that holds ${bin} is not on disk`);
+
+		if (dirname(directory) === directory) {throw new Error(`the package that holds ${bin} is not on disk`);}
 	}
 }
 
 /** pi's SDK, loaded once from the installed package. */
 let piSdk: Promise<PiSdk> | undefined;
+
 const loadPiSdk = (): Promise<PiSdk> =>
 	(piSdk ??= import(pathToFileURL(join(piPackageRoot(), "dist", "index.js")).href).then((module) => module as PiSdk));
 
@@ -1385,7 +1511,7 @@ type StatusChange = { key: string; text: string | undefined };
 
 /** pi's UI port as a test sees it: the statuses the footer would show, and the keys the editor receives. */
 type TestTui = {
-	statuses: StatusChange[];
+	statuses: Array<StatusChange>;
 	ui: Record<string, unknown>;
 	/** Hand a key to pi's terminal input listeners, as the TUI does. */
 	press(data: string): void;
@@ -1393,8 +1519,9 @@ type TestTui = {
 
 /** The TUI stand-in: it records status changes and lets a test press a key. */
 function makeTestTui(): TestTui {
-	const statuses: StatusChange[] = [];
+	const statuses: Array<StatusChange> = [];
 	const inputHandlers = new Set<(data: string) => { consume?: boolean } | undefined>();
+
 	const ui: Record<string, unknown> = {
 		select: async () => undefined,
 		confirm: async () => false,
@@ -1402,6 +1529,7 @@ function makeTestTui(): TestTui {
 		notify: () => {},
 		onTerminalInput(handler: (data: string) => { consume?: boolean } | undefined) {
 			inputHandlers.add(handler);
+
 			return () => inputHandlers.delete(handler);
 		},
 		setStatus(key: string, text: string | undefined) {
@@ -1430,11 +1558,12 @@ function makeTestTui(): TestTui {
 		getToolsExpanded: () => false,
 		setToolsExpanded: () => {},
 	};
+
 	return {
 		statuses,
 		ui,
 		press(data) {
-			for (const handler of [...inputHandlers]) handler(data);
+			for (const handler of inputHandlers) {handler(data);}
 		},
 	};
 }
@@ -1442,8 +1571,10 @@ function makeTestTui(): TestTui {
 /** Wait for something a session does in the background, failing the test rather than hanging forever. */
 async function waitFor(condition: () => boolean, what: string, timeoutMs = 10_000): Promise<void> {
 	const deadline = Date.now() + timeoutMs;
+
 	while (!condition()) {
-		if (Date.now() > deadline) throw new Error(`timed out waiting for ${what}`);
+		if (Date.now() > deadline) {throw new Error(`timed out waiting for ${what}`);}
+
 		await new Promise((resolve) => setTimeout(resolve, 10));
 	}
 }
@@ -1462,19 +1593,23 @@ type InteractiveOptions = {
  */
 async function runInteractiveSession(
 	workspace: Workspace,
-	prompts: string | readonly string[],
+	prompts: string | ReadonlyArray<string>,
 	options: InteractiveOptions = {},
 ): Promise<TestTui> {
 	const typedPrompts = typeof prompts === "string" ? [prompts] : prompts;
 	const savedEnvironment = { ...process.env };
+
 	for (const [key, value] of Object.entries(piEnv(workspace, options.env ?? {}))) {
-		if (value === undefined) delete process.env[key];
-		else process.env[key] = value;
+		if (value === undefined) {delete process.env[key];}
+		else {process.env[key] = value;}
 	}
+
 	const tui = makeTestTui();
 	let session: SdkSession | undefined;
+
 	try {
 		const sdk = await loadPiSdk();
+
 		const loader = new sdk.DefaultResourceLoader({
 			cwd: workspace.dir,
 			agentDir: workspace.agentDir,
@@ -1484,6 +1619,7 @@ async function runInteractiveSession(
 			noThemes: true,
 			noContextFiles: true,
 		});
+
 		await loader.reload();
 		assert.deepEqual(loader.getExtensions().errors, [], "the extension and test provider loaded");
 		session = (
@@ -1497,26 +1633,33 @@ async function runInteractiveSession(
 			})
 		).session;
 		await session.bindExtensions({ uiContext: tui.ui, mode: "tui" });
+
 		for (const [index, typed] of typedPrompts.entries()) {
 			const prompt = session.prompt(typed);
+
 			if (options.duringFixer !== undefined && index === 0) {
 				await waitFor(() => reached(workspace, "opencode-go").length === 1, "the Fixer's model request");
 				await options.duringFixer(tui);
 			}
+
 			await prompt;
 		}
 	} finally {
 		session?.dispose();
+
 		for (const key of Object.keys(process.env)) {
-			if (!(key in savedEnvironment)) delete process.env[key];
+			if (!(key in savedEnvironment)) {delete process.env[key];}
 		}
+
 		Object.assign(process.env, savedEnvironment);
 	}
+
 	return tui;
 }
 
 test("pi shows the fixing prompt… status while the Fixer's model call runs and clears it when the call succeeds", async () => {
 	const workspace = makeWorkspace();
+
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
 			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: bugFixes }),
@@ -1531,6 +1674,7 @@ test("pi shows the fixing prompt… status while the Fixer's model call runs and
 			);
 		},
 	});
+
 	assert.deepEqual(
 		tui.statuses,
 		[
@@ -1543,6 +1687,7 @@ test("pi shows the fixing prompt… status while the Fixer's model call runs and
 
 test("pi clears the fixing prompt… status when the Fixer's model call fails", async () => {
 	const workspace = makeWorkspace();
+
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
 			PROMPTERIZE_TEST_FIX_FAILURE: "the Fixer's model is down",
@@ -1552,11 +1697,13 @@ test("pi clears the fixing prompt… status when the Fixer's model call fails", 
 			assert.equal(running.statuses.at(-1)?.text, "fixing prompt…", "the status is shown while the failing call runs");
 		},
 	});
+
 	assert.deepEqual(tui.statuses.map(({ text }) => text), ["fixing prompt…", undefined], "the status was cleared after the failure");
 });
 
 test("pi clears the fixing prompt… status when Esc cancels the Fixer's model call", async () => {
 	const workspace = makeWorkspace();
+
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh parser", {
 		env: {
 			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the bug in the parser", changes: [] }),
@@ -1564,9 +1711,10 @@ test("pi clears the fixing prompt… status when Esc cancels the Fixer's model c
 		},
 		duringFixer: (running) => {
 			assert.equal(running.statuses.at(-1)?.text, "fixing prompt…", "the status is shown while the call runs");
-			running.press("\x1b");
+			running.press("\u001b");
 		},
 	});
+
 	assert.deepEqual(tui.statuses.map(({ text }) => text), ["fixing prompt…", undefined], "the status was cleared after the cancellation");
 });
 
@@ -1580,7 +1728,7 @@ test("Esc during the Fixer's model call sends the original prompt to the main mo
 		},
 		duringFixer: async (running) => {
 			await new Promise((resolve) => setTimeout(resolve, 200));
-			running.press("\x1b");
+			running.press("\u001b");
 		},
 	});
 	const main = reached(workspace, "prompterize-test");
