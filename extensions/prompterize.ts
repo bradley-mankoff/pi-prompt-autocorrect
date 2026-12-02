@@ -37,12 +37,13 @@ import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
-import { closeRealNames, type RealNameMatch } from "./real-names.ts";
+import { closeRealNames } from './real-names.ts';
+import type { RealNameMatch } from './real-names.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
 
-const THINKING_LEVELS: readonly ThinkingLevel[] = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
+const THINKING_LEVELS: ReadonlyArray<ThinkingLevel> = ["off", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 /** What pi's settings.json holds under the prompterize key. */
 type PrompterizeSettings = {
@@ -107,7 +108,7 @@ Do not add or call a tool for this; ask the questions in your reply.`;
 type TypoFix = { from: string; to: string };
 
 /** A possibly hint the Fixer added: the word as typed, and the real names close to it. */
-type PossiblyHint = { word: string; possibly: string[] };
+type PossiblyHint = { word: string; possibly: Array<string> };
 
 /**
  * One entry in the Fixer's changes list: a typo it fixed, or a word it left as typed with a
@@ -116,7 +117,7 @@ type PossiblyHint = { word: string; possibly: string[] };
 type FixerChange = TypoFix | PossiblyHint;
 
 /** What the Fixer's model replies with: the prompt after fixing, and each change it made. */
-type FixerReply = { text: string; changes: FixerChange[] };
+type FixerReply = { text: string; changes: Array<FixerChange> };
 
 /** How a Fixer run ended, as the Correction log records it. */
 type FixerOutcome = "fixed" | "unchanged" | "error" | "cancelled";
@@ -130,7 +131,7 @@ type FixerRun = {
 	outcome: FixerOutcome;
 	/** The text the prompt goes on as: the reply's, or the prompt as typed when the run failed. */
 	fixed: string;
-	changes: FixerChange[];
+	changes: Array<FixerChange>;
 	error?: string;
 };
 
@@ -155,7 +156,7 @@ type FixerRecord = FixerRun &
 type QuestionRoundCause = { fixerRecordId?: string; prompt: string };
 
 /** A Question round the agent asked and the Boss has not yet answered, and the prompt that caused it. */
-type PendingQuestionRound = QuestionRoundCause & { questions: string[] };
+type PendingQuestionRound = QuestionRoundCause & { questions: Array<string> };
 
 /**
  * One Question round as the Correction log keeps it: its own id, the prompt that caused it, the
@@ -184,9 +185,11 @@ Rules:
  * when no word found a close name. Only these close matches go to the model: never the repo's
  * whole file list or symbol list, and never the conversation.
  */
-function realNameSection(matches: RealNameMatch[]): string {
-	if (matches.length === 0) return "";
+function realNameSection(matches: Array<RealNameMatch>): string {
+	if (matches.length === 0) {return "";}
+
 	const lines = matches.map(({ word, names }) => `- ${word}: ${names.join(", ")}`);
+
 	return `Real names from this repo that are close to words in the prompt. A word may be a misspelling of one of its names:\n${lines.join("\n")}`;
 }
 
@@ -199,6 +202,7 @@ function prompterizeSettings(settings: PiSettings): PrompterizeSettings {
 function fixerSettings(settings: PiSettings): FixerSettings {
 	const fixer = prompterizeSettings(settings).fixer ?? {};
 	const thinkingLevel = THINKING_LEVELS.find((level) => level === fixer.thinkingLevel) ?? DEFAULT_FIXER.thinkingLevel;
+
 	return {
 		enabled: typeof fixer.enabled === "boolean" ? fixer.enabled : DEFAULT_FIXER.enabled,
 		model: typeof fixer.model === "string" && fixer.model.length > 0 ? fixer.model : DEFAULT_FIXER.model,
@@ -214,19 +218,23 @@ function clarityEnabled(settings: PiSettings): boolean {
 /** Split "provider/model" at its first slash, as pi names a model in settings. */
 function splitModel(model: string): { provider: string; id: string } {
 	const slash = model.indexOf("/");
-	if (slash <= 0 || slash === model.length - 1) throw new Error(`the Fixer's model ${model} is not provider/id`);
+
+	if (slash <= 0 || slash === model.length - 1) {throw new Error(`the Fixer's model ${model} is not provider/id`);}
+
 	return { provider: model.slice(0, slash), id: model.slice(slash + 1) };
 }
 
 /** The text of an assistant message, from its text parts alone. */
-const textOf = (message: { content: { type: string; text?: string }[] }): string =>
+const textOf = (message: { content: Array<{ type: string; text?: string }> }): string =>
 	message.content.flatMap((part) => (part.type === "text" && typeof part.text === "string" ? [part.text] : [])).join("");
 
 /** The agent's final reply in a run: the text of its last assistant message. */
-function finalReplyText(messages: readonly { role: string; content?: unknown }[]): string {
+function finalReplyText(messages: ReadonlyArray<{ role: string; content?: unknown }>): string {
 	const last = messages.filter((message) => message.role === "assistant").at(-1);
-	if (last === undefined || !Array.isArray(last.content)) return "";
-	return textOf({ content: last.content as { type: string; text?: string }[] });
+
+	if (last === undefined || !Array.isArray(last.content)) {return "";}
+
+	return textOf({ content: last.content as Array<{ type: string; text?: string }> });
 }
 
 /**
@@ -241,29 +249,39 @@ const QUESTION_MARKER = /❓\s*\*\*Q\d+\*\*/;
  * the closing "For your information" section ends the last one, so no context outside the round
  * lands in the record.
  */
-function questionRoundIn(reply: string): string[] {
-	const questions: string[] = [];
-	let current: string[] | null = null;
+function questionRoundIn(reply: string): Array<string> {
+	const questions: Array<string> = [];
+	let current: Array<string> | null = null;
+
 	const finish = (): void => {
-		if (current === null) return;
+		if (current === null) {return;}
+
 		const question = current.join("\n").trim();
-		if (question.length > 0) questions.push(question);
+
+		if (question.length > 0) {questions.push(question);}
+
 		current = null;
 	};
+
 	for (const line of reply.split("\n")) {
 		if (QUESTION_MARKER.test(line)) {
 			finish();
 			current = [line];
 			continue;
 		}
-		if (current === null) continue;
+
+		if (current === null) {continue;}
+
 		if (line.trim() === "---" || /^\s*\*\*For your information\*\*/i.test(line)) {
 			finish();
 			continue;
 		}
+
 		current.push(line);
 	}
+
 	finish();
+
 	return questions;
 }
 
@@ -271,21 +289,30 @@ function questionRoundIn(reply: string): string[] {
 function parseReply(raw: string): FixerReply {
 	const text = raw.trim().replace(/^```(?:json)?\s*/i, "").replace(/\s*```$/, "");
 	const parsed = JSON.parse(text) as unknown;
-	if (typeof parsed !== "object" || parsed === null) throw new Error("the Fixer's reply is not an object");
+
+	if (typeof parsed !== "object" || parsed === null) {throw new Error("the Fixer's reply is not an object");}
+
 	const { text: fixed, changes } = parsed as { text?: unknown; changes?: unknown };
-	if (typeof fixed !== "string") throw new Error("the Fixer's reply has no text");
-	if (!Array.isArray(changes)) throw new Error("the Fixer's reply has no changes list");
+
+	if (typeof fixed !== "string") {throw new Error("the Fixer's reply has no text");}
+
+	if (!Array.isArray(changes)) {throw new Error("the Fixer's reply has no changes list");}
+
 	return { text: fixed, changes: changes.map(parseChange) };
 }
 
 /** One entry of the Fixer's changes list: a typo fix, or a word left as typed with a possibly hint. */
 function parseChange(change: unknown): FixerChange {
-	if (typeof change !== "object" || change === null) throw new Error("a change is not an object");
+	if (typeof change !== "object" || change === null) {throw new Error("a change is not an object");}
+
 	const { from, to, word, possibly } = change as { from?: unknown; to?: unknown; word?: unknown; possibly?: unknown };
-	if (typeof from === "string" && typeof to === "string") return { from, to };
+
+	if (typeof from === "string" && typeof to === "string") {return { from, to };}
+
 	if (typeof word === "string" && Array.isArray(possibly) && possibly.every((name) => typeof name === "string")) {
 		return { word, possibly };
 	}
+
 	throw new Error("a change is neither a from/to pair nor a possibly hint");
 }
 
@@ -296,7 +323,7 @@ type Range = { start: number; stop: number };
 type ProtectedSpan = { placeholder: string; span: string };
 
 /** The prompt as the Fixer's model sees it, and the spans its placeholders stand for. */
-type ProtectedPrompt = { text: string; spans: ProtectedSpan[] };
+type ProtectedPrompt = { text: string; spans: Array<ProtectedSpan> };
 
 /** The marks that fence a placeholder, so the request and the guard cannot spell one differently. */
 const PLACEHOLDER_OPEN = "⟦prompterize:";
@@ -320,19 +347,24 @@ type SpanClaims = {
 	/** Whether the character at `index` sits inside a claimed span. */
 	holds(index: number): boolean;
 	/** Every claimed span, in the order it was taken. */
-	readonly ranges: Range[];
+	readonly ranges: Array<Range>;
 };
 
 /** The claims of one prompt, `length` characters long, with nothing claimed yet. */
 function spanClaims(length: number): SpanClaims {
 	const covered = new Uint8Array(length);
-	const ranges: Range[] = [];
+	const ranges: Array<Range> = [];
+
 	return {
 		take(start, stop) {
-			if (stop <= start) return false;
-			for (let i = start; i < stop; i += 1) if (covered[i] === 1) return false;
-			for (let i = start; i < stop; i += 1) covered[i] = 1;
+			if (stop <= start) {return false;}
+
+			for (let i = start; i < stop; i += 1) {if (covered[i] === 1) {return false;}}
+
+			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
+
 			ranges.push({ start, stop });
+
 			return true;
 		},
 		holds: (index) => covered[index] === 1,
@@ -341,16 +373,20 @@ function spanClaims(length: number): SpanClaims {
 }
 
 /** Where each line of the prompt starts, and where its newline or the prompt ends. */
-function linesOf(text: string): Range[] {
-	const lines: Range[] = [];
+function linesOf(text: string): Array<Range> {
+	const lines: Array<Range> = [];
 	let start = 0;
+
 	while (start <= text.length) {
 		const newline = text.indexOf("\n", start);
 		const stop = newline < 0 ? text.length : newline;
 		lines.push({ start, stop });
-		if (newline < 0) break;
+
+		if (newline < 0) {break;}
+
 		start = newline + 1;
 	}
+
 	return lines;
 }
 
@@ -369,15 +405,17 @@ function protectSpans(prompt: string): ProtectedPrompt {
 	claimUrls(prompt, claims);
 	claimAtReferences(prompt, claims);
 	const ranges = [...claims.ranges].sort((left, right) => left.start - right.start);
-	const spans: ProtectedSpan[] = [];
+	const spans: Array<ProtectedSpan> = [];
 	let text = "";
 	let end = 0;
+
 	for (const { start, stop } of ranges) {
 		const placeholder = `${PLACEHOLDER_OPEN}${token}:${spans.length}${PLACEHOLDER_CLOSE}`;
 		spans.push({ placeholder, span: prompt.slice(start, stop) });
 		text += prompt.slice(end, start) + placeholder;
 		end = stop;
 	}
+
 	return { text: text + prompt.slice(end), spans };
 }
 
@@ -388,25 +426,32 @@ function protectSpans(prompt: string): ProtectedPrompt {
  */
 function claimFencedBlocks(text: string, claims: SpanClaims): void {
 	let open: { start: number; fence: string } | undefined;
+
 	for (const line of linesOf(text)) {
 		const body = text.slice(line.start, line.stop);
 		const fence = /^\s*(`{3,}|~{3,})/.exec(body)?.[1];
+
 		if (open === undefined) {
-			if (fence !== undefined) open = { start: line.start, fence };
+			if (fence !== undefined) {open = { start: line.start, fence };}
+
 			continue;
 		}
+
 		const closes = fence !== undefined && fence[0] === open.fence[0] && fence.length >= open.fence.length && body.trim() === fence;
-		if (!closes) continue;
+
+		if (!closes) {continue;}
+
 		claims.take(open.start, line.stop);
 		open = undefined;
 	}
-	if (open !== undefined) claims.take(open.start, text.length);
+
+	if (open !== undefined) {claims.take(open.start, text.length);}
 }
 
 /** Claim each blockquote line whole: the Boss quoted that text, so none of it is the Fixer's. */
 function claimBlockquoteLines(text: string, claims: SpanClaims): void {
 	for (const line of linesOf(text)) {
-		if (/^\s*>/.test(text.slice(line.start, line.stop))) claims.take(line.start, line.stop);
+		if (/^\s*>/.test(text.slice(line.start, line.stop))) {claims.take(line.start, line.stop);}
 	}
 }
 
@@ -417,22 +462,31 @@ function claimBlockquoteLines(text: string, claims: SpanClaims): void {
  */
 function claimInlineCode(text: string, claims: SpanClaims): void {
 	for (let i = 0; i < text.length; i += 1) {
-		if (text[i] !== "`" || claims.holds(i)) continue;
+		if (text[i] !== "`" || claims.holds(i)) {continue;}
+
 		let length = 0;
-		while (text[i + length] === "`") length += 1;
+
+		while (text[i + length] === "`") {length += 1;}
+
 		for (let j = i + length; j < text.length; ) {
 			if (text[j] !== "`") {
 				j += 1;
 				continue;
 			}
-			if (claims.holds(j)) break;
+
+			if (claims.holds(j)) {break;}
+
 			let closing = 0;
-			while (text[j + closing] === "`") closing += 1;
+
+			while (text[j + closing] === "`") {closing += 1;}
+
 			if (closing !== length) {
 				j += closing;
 				continue;
 			}
-			if (claims.take(i, j + closing)) i = j + closing - 1;
+
+			if (claims.take(i, j + closing)) {i = j + closing - 1;}
+
 			break;
 		}
 	}
@@ -443,17 +497,22 @@ function claimUrls(text: string, claims: SpanClaims): void {
 	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
 		const start = match.index;
 		let stop = start + match[0].length;
-		while (stop > start && ".,;:!?'\"".includes(text[stop - 1])) stop -= 1;
+
+		while (stop > start && ".,;:!?'\"".includes(text[stop - 1])) {stop -= 1;}
+
 		for (const [opening, closing] of [
 			["(", ")"],
 			["[", "]"],
 		]) {
 			while (stop > start && text[stop - 1] === closing) {
 				const url = text.slice(start, stop - 1);
-				if (url.split(opening).length > url.split(closing).length) break;
+
+				if (url.split(opening).length > url.split(closing).length) {break;}
+
 				stop -= 1;
 			}
 		}
+
 		claims.take(start, stop);
 	}
 }
@@ -462,7 +521,9 @@ function claimUrls(text: string, claims: SpanClaims): void {
 function claimAtReferences(text: string, claims: SpanClaims): void {
 	for (const match of text.matchAll(/@[A-Za-z0-9_][A-Za-z0-9_./-]*/g)) {
 		const start = match.index;
-		if (start > 0 && /[\w.+-]/.test(text[start - 1])) continue;
+
+		if (start > 0 && /[\w.+-]/.test(text[start - 1])) {continue;}
+
 		claims.take(start, start + match[0].length);
 	}
 }
@@ -472,14 +533,17 @@ function claimAtReferences(text: string, claims: SpanClaims): void {
  * once, unchanged, and the reply must invent none of its own. This is a plain string comparison,
  * not a model's judgement, so a reply that fails it can be rejected outright.
  */
-function checkPlaceholders(reply: string, spans: ProtectedSpan[]): void {
+function checkPlaceholders(reply: string, spans: Array<ProtectedSpan>): void {
 	for (const { placeholder } of spans) {
 		const kept = reply.split(placeholder).length - 1;
-		if (kept !== 1) throw new Error(`the Fixer's reply must keep each protected placeholder exactly once, unchanged: ${placeholder} appears ${kept} times`);
+
+		if (kept !== 1) {throw new Error(`the Fixer's reply must keep each protected placeholder exactly once, unchanged: ${placeholder} appears ${kept} times`);}
 	}
+
 	const known = new Set(spans.map(({ placeholder }) => placeholder));
+
 	for (const found of reply.match(PLACEHOLDER_SHAPE) ?? []) {
-		if (!known.has(found)) throw new Error(`the Fixer's reply invented the placeholder ${found}`);
+		if (!known.has(found)) {throw new Error(`the Fixer's reply invented the placeholder ${found}`);}
 	}
 }
 
@@ -489,21 +553,29 @@ function checkPlaceholders(reply: string, spans: ProtectedSpan[]): void {
  * other difference, even a whitespace change, is unreported, and a reply that changes unreported
  * text is rejected so the Boss's words reach the main agent as typed.
  */
-function checkChanges(request: string, reply: string, changes: FixerChange[]): void {
+function checkChanges(request: string, reply: string, changes: Array<FixerChange>): void {
 	let expected = request;
+
 	for (const change of changes) {
 		if ("from" in change) {
 			const at = expected.indexOf(change.from);
-			if (at < 0) throw new Error(`the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`);
+
+			if (at < 0) {throw new Error(`the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`);}
+
 			expected = expected.slice(0, at) + change.to + expected.slice(at + change.from.length);
 			continue;
 		}
+
 		const at = expected.indexOf(change.word);
-		if (at < 0) throw new Error(`the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`);
+
+		if (at < 0) {throw new Error(`the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`);}
+
 		const hint = ` (possibly ${change.possibly.join(" or ")})`;
 		expected = expected.slice(0, at + change.word.length) + hint + expected.slice(at + change.word.length);
 	}
-	if (reply === expected) return;
+
+	if (reply === expected) {return;}
+
 	const { at, expected: missing, reply: extra } = firstDifference(expected, reply);
 	throw new Error(
 		`the Fixer's reply changes text its changes list does not name: at character ${at} the prompt, with its changes applied, has ${JSON.stringify(missing)} where the reply has ${JSON.stringify(extra)}`,
@@ -513,8 +585,11 @@ function checkChanges(request: string, reply: string, changes: FixerChange[]): v
 /** The first stretch at which two texts differ, ignoring their common start and end. */
 function firstDifference(expected: string, reply: string): { at: number; expected: string; reply: string } {
 	let start = 0;
-	while (start < expected.length && start < reply.length && expected[start] === reply[start]) start += 1;
+
+	while (start < expected.length && start < reply.length && expected[start] === reply[start]) {start += 1;}
+
 	let end = 0;
+
 	while (
 		end < expected.length - start &&
 		end < reply.length - start &&
@@ -522,17 +597,19 @@ function firstDifference(expected: string, reply: string): { at: number; expecte
 	) {
 		end += 1;
 	}
+
 	return { at: start, expected: expected.slice(start, expected.length - end), reply: reply.slice(start, reply.length - end) };
 }
 
 /** Put each protected span back in place of its placeholder. */
-function restoreSpans(text: string, spans: ProtectedSpan[]): string {
+function restoreSpans(text: string, spans: Array<ProtectedSpan>): string {
 	return spans.reduce((restored, { placeholder, span }) => restored.split(placeholder).join(span), text);
 }
 
 /** Put each protected span back in a change's text, whichever kind of change it is. */
-function restoreChange(change: FixerChange, spans: ProtectedSpan[]): FixerChange {
-	if ("from" in change) return { from: restoreSpans(change.from, spans), to: restoreSpans(change.to, spans) };
+function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerChange {
+	if ("from" in change) {return { from: restoreSpans(change.from, spans), to: restoreSpans(change.to, spans) };}
+
 	return { word: restoreSpans(change.word, spans), possibly: change.possibly.map((name) => restoreSpans(name, spans)) };
 }
 
@@ -561,20 +638,23 @@ function cancelledRun(started: number, prompt: string): FixerRun {
 function unlessAborted<T>(reply: Promise<T>, signal: AbortSignal): Promise<T | undefined> {
 	return new Promise((resolve, reject) => {
 		const abort = () => resolve(undefined);
+
 		if (signal.aborted) {
 			reply.catch(() => {});
 			abort();
+
 			return;
 		}
+
 		signal.addEventListener("abort", abort, { once: true });
 		reply.then(
 			(value) => {
 				signal.removeEventListener("abort", abort);
 				resolve(value);
 			},
-			(failure) => {
+			(error) => {
 				signal.removeEventListener("abort", abort);
-				reject(failure);
+				reject(error);
 			},
 		);
 	});
@@ -589,23 +669,32 @@ function unlessAborted<T>(reply: Promise<T>, signal: AbortSignal): Promise<T | u
 async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string, settings: FixerSettings): Promise<FixerRun> {
 	const started = Date.now();
 	const controller = new AbortController();
+
 	// Esc during the wait cancels the call, so the Boss is never stuck behind a slow or hung model.
 	const stopListening = ctx.ui.onTerminalInput((data) => {
-		if (data !== "\x1b") return undefined;
+		if (data !== "\u001b") {return undefined;}
+
 		controller.abort();
+
 		return { consume: true };
 	});
+
 	ctx.ui.setStatus(FIXER_STATUS_KEY, FIXER_STATUS_TEXT);
+
 	try {
 		const { provider, id } = splitModel(settings.model);
 		const model: Model<Api> | undefined = ctx.modelRegistry.find(provider, id);
-		if (!model) throw new Error(`the Fixer's model ${settings.model} is not available`);
+
+		if (!model) {throw new Error(`the Fixer's model ${settings.model} is not available`);}
+
 		const protectedPrompt = protectSpans(prompt);
 		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text);
+
 		const context: Context = {
 			systemPrompt: [INSTRUCTIONS, realNameSection(realNames)].filter((section) => section.length > 0).join("\n\n"),
 			messages: [{ role: "user", content: [{ type: "text", text: protectedPrompt.text }], timestamp: started }],
 		};
+
 		const reply = await unlessAborted(
 			ctx.modelRegistry
 				.streamSimple(model, context, {
@@ -618,25 +707,30 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 				.result(),
 			controller.signal,
 		);
-		if (reply === undefined || reply.stopReason === "aborted") return cancelledRun(started, prompt);
-		if (reply.stopReason !== "stop") throw new Error(reply.errorMessage ?? `the Fixer stopped with ${reply.stopReason}`);
+
+		if (reply === undefined || reply.stopReason === "aborted") {return cancelledRun(started, prompt);}
+
+		if (reply.stopReason !== "stop") {throw new Error(reply.errorMessage ?? `the Fixer stopped with ${reply.stopReason}`);}
+
 		const parsed = parseReply(textOf(reply));
 		checkPlaceholders(parsed.text, protectedPrompt.spans);
 		checkChanges(protectedPrompt.text, parsed.text, parsed.changes);
 		const fixed = restoreSpans(parsed.text, protectedPrompt.spans);
+
 		return runEnded(started, {
 			outcome: fixed === prompt ? "unchanged" : "fixed",
 			fixed,
 			changes: parsed.changes.map((change) => restoreChange(change, protectedPrompt.spans)),
 		});
-	} catch (failure) {
+	} catch (error) {
 		// A provider that fails on the abort, rather than reporting it, still ends as cancelled.
-		if (controller.signal.aborted) return cancelledRun(started, prompt);
+		if (controller.signal.aborted) {return cancelledRun(started, prompt);}
+
 		return runEnded(started, {
 			outcome: "error",
 			fixed: prompt,
 			changes: [],
-			error: failure instanceof Error ? failure.message : String(failure),
+			error: error instanceof Error ? error.message : String(error),
 		});
 	} finally {
 		// However the call ended, pi stops saying it is fixing the prompt.
@@ -648,6 +742,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 /** The Correction log's one file, outside every repo: under XDG_DATA_HOME, or ~/.local/share. */
 function correctionLogPath(): string {
 	const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+
 	return join(dataHome, "pi-prompterize", "corrections.jsonl");
 }
 
@@ -660,13 +755,18 @@ type RepoFacts = { repoPath: string; remote: string; commit: string };
  */
 async function repoFacts(pi: ExtensionAPI, cwd: string): Promise<RepoFacts> {
 	const pathAndCommit = await pi.exec("git", ["rev-parse", "--show-toplevel", "HEAD"], { cwd });
-	if (pathAndCommit.code !== 0) return { repoPath: cwd, remote: "", commit: "" };
+
+	if (pathAndCommit.code !== 0) {return { repoPath: cwd, remote: "", commit: "" };}
+
 	// One call answers both questions, one line each: the repo's top level, then HEAD.
 	const [repoPath, commit = ""] = pathAndCommit.stdout.trim().split("\n");
 	const remoteNames = await pi.exec("git", ["remote"], { cwd });
 	const remoteName = remoteNames.stdout.split("\n").find((name) => name.trim().length > 0);
-	if (remoteName === undefined) return { repoPath, remote: "", commit };
+
+	if (remoteName === undefined) {return { repoPath, remote: "", commit };}
+
 	const url = await pi.exec("git", ["remote", "get-url", remoteName.trim()], { cwd });
+
 	return { repoPath, remote: url.code === 0 ? url.stdout.trim() : "", commit };
 }
 
@@ -685,6 +785,7 @@ async function appendCorrectionRecord(
 		const path = correctionLogPath();
 		await mkdir(dirname(path), { recursive: true });
 		await appendFile(path, `${JSON.stringify({ ...record, ...facts })}\n`, "utf8");
+
 		return true;
 	} catch {
 		// A Correction log that cannot be written never stops or changes the prompt.
@@ -711,6 +812,7 @@ async function logFixerRun(
 		original,
 		...run,
 	};
+
 	return (await appendCorrectionRecord(pi, ctx, record)) ? record.id : undefined;
 }
 
@@ -756,8 +858,11 @@ export default function prompterize(pi: ExtensionAPI): void {
 	pi.on("before_agent_start", (event) => {
 		const waiting = nextClarityRun;
 		nextClarityRun = null;
-		if (event.messageType !== "user") return;
-		if (waiting === null || event.prompt !== waiting.prompt) return;
+
+		if (event.messageType !== "user") {return;}
+
+		if (waiting === null || event.prompt !== waiting.prompt) {return;}
+
 		event.systemPromptOptions.sections.clarity_note = CLARITY_NOTE;
 		clarityRunCause = waiting.cause;
 	});
@@ -765,36 +870,49 @@ export default function prompterize(pi: ExtensionAPI): void {
 	pi.on("agent_end", (event) => {
 		const cause = clarityRunCause;
 		clarityRunCause = null;
-		if (cause === null) return;
+
+		if (cause === null) {return;}
+
 		const questions = questionRoundIn(finalReplyText(event.messages));
-		if (questions.length > 0) unansweredRound = { ...cause, questions };
+
+		if (questions.length > 0) {unansweredRound = { ...cause, questions };}
 	});
 
 	pi.on("input", async (event, ctx) => {
 		nextClarityRun = null;
+
 		// Only the Boss's own typing is a typed prompt (GLOSSARY.md).
-		if (event.source !== "interactive") return { action: "continue" };
+		if (event.source !== "interactive") {return { action: "continue" };}
+
 		// Slash commands are pi's, not the Fixer's, and carry no Clarity note.
-		if (event.text.startsWith("/")) return { action: "continue" };
+		if (event.text.startsWith("/")) {return { action: "continue" };}
+
 		// The Skip prefix sends the rest with neither the Fixer nor the Clarity note.
 		const skipped = event.text.startsWith("*");
 		const typed = skipped ? event.text.slice(1) : event.text;
+
 		// A typed prompt after a Question round is the Boss's answer to it.
 		if (unansweredRound !== null) {
 			await logQuestionRound(pi, ctx, unansweredRound, typed);
 			unansweredRound = null;
 		}
-		if (skipped) return { action: "transform", text: typed };
+
+		if (skipped) {return { action: "transform", text: typed };}
+
 		const piSettings = pi.getSettings();
 		const settings = fixerSettings(piSettings);
 		let text = event.text;
 		let fixerRecordId: string | undefined;
+
 		if (settings.enabled) {
 			const run = await fixPrompt(pi, ctx, event.text, settings);
 			fixerRecordId = await logFixerRun(pi, ctx, settings, event.text, run);
-			if (run.outcome === "fixed") text = run.fixed;
+
+			if (run.outcome === "fixed") {text = run.fixed;}
 		}
-		if (clarityEnabled(piSettings)) nextClarityRun = { prompt: text, cause: { fixerRecordId, prompt: event.text } };
+
+		if (clarityEnabled(piSettings)) {nextClarityRun = { prompt: text, cause: { fixerRecordId, prompt: event.text } };}
+
 		return text === event.text ? { action: "continue" } : { action: "transform", text };
 	});
 }

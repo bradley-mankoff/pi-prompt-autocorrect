@@ -33,16 +33,8 @@
  */
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import {
-	createAssistantMessageEventStream,
-	getSystemMessageText,
-	type Api,
-	type AssistantMessage,
-	type AssistantMessageEventStream,
-	type Context,
-	type Model,
-	type SimpleStreamOptions,
-} from "@earendil-works/pi-ai";
+import { createAssistantMessageEventStream, getSystemMessageText } from '@earendil-works/pi-ai';
+import type { Api, AssistantMessage, AssistantMessageEventStream, Context, Model, SimpleStreamOptions } from '@earendil-works/pi-ai';
 
 /** The ways a Fixer reply can mishandle a placeholder, as a test names one. */
 type PlaceholderMutation = "drop" | "change" | "duplicate" | "add";
@@ -52,8 +44,10 @@ type PlaceholderMutation = "drop" | "change" | "duplicate" | "add";
  * than leaving a test to pass while its reply does nothing.
  */
 function placeholderMutation(name: string | undefined): PlaceholderMutation | undefined {
-	if (name === undefined) return undefined;
-	if (name === "drop" || name === "change" || name === "duplicate" || name === "add") return name;
+	if (name === undefined) {return undefined;}
+
+	if (name === "drop" || name === "change" || name === "duplicate" || name === "add") {return name;}
+
 	throw new Error(`PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION is not one of drop, change, duplicate or add: ${name}`);
 }
 
@@ -66,8 +60,10 @@ const mainReply = (): string => setting("PROMPTERIZE_TEST_REPLY", "answered");
 const fixReply = (): string => setting("PROMPTERIZE_TEST_FIX", '{"text":"fixed","changes":[]}');
 const fixSubstitutions = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_SUBSTITUTIONS;
 const fixUnreported = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_UNREPORTED;
+
 const fixPlaceholderMutation = (): PlaceholderMutation | undefined =>
 	placeholderMutation(process.env.PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION);
+
 const fixDelay = (): number => Number(process.env.PROMPTERIZE_TEST_FIX_DELAY_MS ?? "0");
 const fixFailure = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_FAILURE;
 const extensionText = (): string => setting("PROMPTERIZE_TEST_EXTENSION_TEXT", "sent by an extension");
@@ -84,20 +80,28 @@ const placeholderPattern = /⟦prompterize:[0-9a-f]+:\d+⟧/g;
  */
 function fixReplyFor(prompt: string): string {
 	const substitutions = fixSubstitutions();
+
 	if (substitutions !== undefined) {
-		const pairs = JSON.parse(substitutions) as { from: string; to: string }[];
+		const pairs = JSON.parse(substitutions) as Array<{ from: string; to: string }>;
 		const text = applyPairs(prompt, pairs);
+
 		return JSON.stringify({ text, changes: pairs });
 	}
+
 	const unreported = fixUnreported();
+
 	if (unreported !== undefined) {
-		const pairs = JSON.parse(unreported) as { from: string; to: string }[];
+		const pairs = JSON.parse(unreported) as Array<{ from: string; to: string }>;
+
 		return JSON.stringify({ text: applyPairs(prompt, pairs), changes: [] });
 	}
+
 	const mutation = fixPlaceholderMutation();
+
 	if (mutation !== undefined) {
 		return JSON.stringify({ text: mutatePlaceholder(prompt, mutation), changes: [] });
 	}
+
 	return fixReply();
 }
 
@@ -106,10 +110,12 @@ function fixReplyFor(prompt: string): string {
  * model that reports one fix per place would. Replacing every occurrence, as a split/join would,
  * builds a reply the guard must reject: it allows exactly one replacement for each listed change.
  */
-function applyPairs(prompt: string, pairs: { from: string; to: string }[]): string {
+function applyPairs(prompt: string, pairs: Array<{ from: string; to: string }>): string {
 	return pairs.reduce((current, { from, to }) => {
 		const at = current.indexOf(from);
-		if (at < 0) return current;
+
+		if (at < 0) {return current;}
+
 		return current.slice(0, at) + to + current.slice(at + from.length);
 	}, prompt);
 }
@@ -117,7 +123,9 @@ function applyPairs(prompt: string, pairs: { from: string; to: string }[]): stri
 /** A reply that mishandles the first placeholder, as a model that ignored its guard would. */
 function mutatePlaceholder(prompt: string, mutation: PlaceholderMutation): string {
 	const [first] = prompt.match(placeholderPattern) ?? [];
-	if (first === undefined) return prompt;
+
+	if (first === undefined) {return prompt;}
+
 	switch (mutation) {
 		case "drop":
 			return prompt.replace(first, "");
@@ -134,6 +142,7 @@ function mutatePlaceholder(prompt: string, mutation: PlaceholderMutation): strin
 function promptOf(context: Context): string {
 	const messages = context.messages.filter((message) => message.role === "user");
 	const last = messages.at(-1);
+
 	return last === undefined ? "" : textOf(last);
 }
 
@@ -144,7 +153,7 @@ const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: true,
-	input: ["text"] as ("text" | "image")[],
+	input: ["text"] as Array<"text" | "image">,
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
@@ -184,6 +193,7 @@ function systemOf(context: Context): string {
 	const systemMessages = context.messages.flatMap((message) =>
 		message.role === "system" ? [getSystemMessageText(message)] : [],
 	);
+
 	return [context.systemPrompt ?? "", ...systemMessages].filter(Boolean).join("\n");
 }
 
@@ -216,34 +226,46 @@ function replyOf(
 	const stream = createAssistantMessageEventStream();
 	const reply = message(requested, text, failure);
 	const aborted = message(requested, "", "the Fixer's call was cancelled", "aborted");
-	let timer: ReturnType<typeof setTimeout> | undefined;
 	let settled = false;
+
 	function stop() {
 		settled = true;
-		if (timer !== undefined) clearTimeout(timer);
+
+		if (timer !== undefined) {clearTimeout(timer);}
+
 		signal?.removeEventListener("abort", onAbort);
 	}
+
 	function send() {
-		if (settled) return;
+		if (settled) {return;}
+
 		stop();
+
 		if (failure !== undefined) {
 			stream.push({ type: "error", reason: "error", error: reply });
+
 			return;
 		}
+
 		stream.push({ type: "start", partial: reply });
 		stream.push({ type: "text_start", contentIndex: 0, partial: reply });
 		stream.push({ type: "text_delta", contentIndex: 0, delta: text, partial: reply });
 		stream.push({ type: "text_end", contentIndex: 0, content: text, partial: reply });
 		stream.push({ type: "done", reason: "stop", message: reply });
 	}
+
 	function onAbort() {
-		if (settled) return;
+		if (settled) {return;}
+
 		stop();
 		stream.push({ type: "error", reason: "aborted", error: aborted });
 	}
-	if (signal?.aborted) queueMicrotask(onAbort);
-	else signal?.addEventListener("abort", onAbort, { once: true });
-	timer = setTimeout(send, delayMs);
+
+	if (signal?.aborted) {queueMicrotask(onAbort);}
+	else {signal?.addEventListener("abort", onAbort, { once: true });}
+
+	const timer = setTimeout(send, delayMs);
+
 	return stream;
 }
 
@@ -251,11 +273,14 @@ export default function prompterizeTestProvider(pi: ExtensionAPI): void {
 	/** The Fixer's model: the reply the test set, after its delay, or the failure the test asked for. */
 	const fixerStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
 		record(requested, context, options);
+
 		return replyOf(requested, fixReplyFor(promptOf(context)), fixFailure(), fixDelay(), options?.signal);
 	};
+
 	/** The main model: always answers, so a test can read what the main agent received. */
 	const mainStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions) => {
 		record(requested, context, options);
+
 		return replyOf(requested, mainReply(), undefined, 0, options?.signal);
 	};
 
@@ -286,14 +311,20 @@ export default function prompterizeTestProvider(pi: ExtensionAPI): void {
 
 /** The text a message carries (copied from pi-links, so this fixture stands alone). */
 const textOf = (message: unknown): string => {
-	if (typeof message !== "object" || message === null) return "";
+	if (typeof message !== "object" || message === null) {return "";}
+
 	const { content } = message as { content?: unknown };
-	if (typeof content === "string") return content;
-	if (!Array.isArray(content)) return "";
+
+	if (typeof content === "string") {return content;}
+
+	if (!Array.isArray(content)) {return "";}
+
 	return content
 		.flatMap((part) => {
-			if (typeof part !== "object" || part === null) return [];
+			if (typeof part !== "object" || part === null) {return [];}
+
 			const { type, text } = part as { type?: unknown; text?: unknown };
+
 			return type === "text" && typeof text === "string" ? [text] : [];
 		})
 		.join("\n");
