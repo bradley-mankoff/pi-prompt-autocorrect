@@ -446,9 +446,9 @@ function fixerRecordFromJson(line: string): FixerRecord {
 			for (const name of item.possibly) {
 				const candidate: unknown = name;
 
-			if (typeof candidate !== "string") {throw new Error(`a Correction log line is not a Fixer record: ${line}`);}
+				if (typeof candidate !== "string") {throw new Error(`a Correction log line is not a Fixer record: ${line}`);}
 
-			possibly.push(candidate);
+				possibly.push(candidate);
 			}
 
 			changes.push({ word: item.word, possibly });

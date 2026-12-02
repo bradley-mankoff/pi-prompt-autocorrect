@@ -81,22 +81,23 @@ const placeholderPattern = /⟦prompterize:[0-9a-f]+:\d+⟧/g;
  */
 function substitutionPairs(json: string): Array<{ from: string; to: string }> {
 	const value: unknown = JSON.parse(json);
+	const notPairs = `PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`;
 
 	if (!Array.isArray(value)) {
-		throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+		throw new Error(notPairs);
 	}
 
 	return value.map((pair) => {
 		const item: unknown = pair;
 
 		if (typeof item !== "object" || item === null || !("from" in item) || !("to" in item)) {
-			throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+			throw new Error(notPairs);
 		}
 
 		const { from, to } = item;
 
 		if (typeof from !== "string" || typeof to !== "string") {
-			throw new Error(`PROMPTERIZE_TEST_FIX_SUBSTITUTIONS is not a list of from/to pairs: ${json}`);
+			throw new Error(notPairs);
 		}
 
 		return { from, to };
@@ -185,7 +186,7 @@ const model = (id: string) => ({
 	id,
 	name: id,
 	reasoning: true,
-	input: textInput,
+	input: [...textInput],
 	cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 	contextWindow: 100_000,
 	maxTokens: 4096,
