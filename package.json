@@ -3,8 +3,27 @@
   "version": "0.1.0",
   "description": "Prepares each typed pi prompt before the main agent reads it: fixes typing, then lets the agent ask when the prompt is unclear.",
   "license": "MIT",
-  "keywords": ["pi-package"],
-  "pi": { "extensions": ["./extensions/prompterize.ts"] },
-  "peerDependencies": { "@earendil-works/pi-coding-agent": "*" },
-  "scripts": { "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts" }
+  "keywords": [
+    "pi-package"
+  ],
+  "pi": {
+    "extensions": [
+      "./extensions/prompterize.ts"
+    ]
+  },
+  "peerDependencies": {
+    "@earendil-works/pi-coding-agent": "*"
+  },
+  "scripts": {
+    "test": "node --experimental-strip-types --no-warnings --test tests/*.test.ts",
+    "lint": "oxlint ."
+  },
+  "devDependencies": {
+    "@cloudflare/oxlint-config": "0.2.0",
+    "@earendil-works/pi-coding-agent": "1.3.0",
+    "@oxlint/plugins": "1.96.0",
+    "@types/node": "26.6.11",
+    "oxlint": "1.96.0",
+    "tsrs": "7.1.0-beta.tsrs8"
+  }
 }
