@@ -412,6 +412,12 @@ const PLACEHOLDER_PATTERN = new RegExp(`${PLACEHOLDER_OPEN}[0-9a-f]+:\\d+${PLACE
 type SpanClaims = {
 	/** Take `[start, stop)` as one span, unless a span claimed earlier already holds part of it. */
 	take(start: number, stop: number): boolean;
+	/**
+	 * Take `[start, stop)` whole, dropping every span claimed earlier that sits wholly inside it,
+	 * so those spans become part of this one. Refused, taking nothing, when a claimed span reaches
+	 * past either end of `[start, stop)`, because that span also holds text outside it.
+	 */
+	takeContaining(start: number, stop: number): boolean;
 	/** Whether the character at `index` sits inside a claimed span. */
 	holds(index: number): boolean;
 	/** Every claimed span, in the order it was taken. */
@@ -428,6 +434,27 @@ function spanClaims(length: number): SpanClaims {
 			if (stop <= start) {return false;}
 
 			for (let i = start; i < stop; i += 1) {if (covered[i] === 1) {return false;}}
+
+			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
+
+			ranges.push({ start, stop });
+
+			return true;
+		},
+		takeContaining(start, stop) {
+			if (stop <= start) {return false;}
+
+			for (const range of ranges) {
+				const overlaps = range.start < stop && start < range.stop;
+
+				if (overlaps && (range.start < start || range.stop > stop)) {return false;}
+			}
+
+			for (let index = ranges.length - 1; index >= 0; index -= 1) {
+				const range = ranges[index];
+
+				if (range !== undefined && range.start >= start && range.stop <= stop) {ranges.splice(index, 1);}
+			}
 
 			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
 
@@ -601,7 +628,12 @@ function claimAtReferences(text: string, claims: SpanClaims): void {
  * Claim each quotation whole: text from a straight `"` or a curly “ opening double quote to
  * the next matching closing quote (`"` or `”`) on the same line, quote marks included. An
  * unpaired quote mark protects nothing, and a quote mark a span claimed earlier already holds --
- * inside a code span, say -- starts nothing here, because quotations are claimed last.
+ * inside a code span, say -- neither starts nor ends a quotation here, because quotations are
+ * claimed last. A quotation takes the spans claimed earlier inside it (a URL, an `@` reference
+ * or a code span the Boss quoted) into itself, so the whole quotation is protected; when an
+ * earlier span reaches past the closing quote, the quotation claims nothing. Either way the
+ * closing quote is never read again as an opening quote, so it cannot pair with the next
+ * quotation's opening quote and lock away the text between them.
  */
 function claimQuotations(text: string, claims: SpanClaims): void {
 	for (let i = 0; i < text.length; i += 1) {
@@ -613,12 +645,17 @@ function claimQuotations(text: string, claims: SpanClaims): void {
 
 		let stop = i + 1;
 
-		while (stop < text.length && text[stop] !== "\n" && text[stop] !== closing) {stop += 1;}
+		while (stop < text.length && text[stop] !== "\n") {
+			if (text[stop] === closing && !claims.holds(stop)) {break;}
+
+			stop += 1;
+		}
 
 		// No matching closing quote on this line, so this quote mark pairs with nothing.
 		if (stop >= text.length || text[stop] !== closing) {continue;}
 
-		if (claims.take(i, stop + 1)) {i = stop;}
+		claims.takeContaining(i, stop + 1);
+		i = stop;
 	}
 }
 

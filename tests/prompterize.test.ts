@@ -930,6 +930,66 @@ test("a quote mark inside a code span stays part of the code span", () => {
 	assert.equal(main[0].messages.at(-1), 'Please read `say "tehConfig" aloud` and fix the build');
 });
 
+test("a quotation holding an @ reference reaches the Fixer's model as one placeholder and the main model byte for byte, while a typo and a second quotation after it are handled on their own", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas He said "see @src/teh-config.ts" and fix teh "b" build';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('"see'), false, "the Fixer's model did not see the start of the quotation");
+	assert.equal(request.includes("@src/teh-config.ts"), false, "the Fixer's model did not see the @ reference on its own");
+	assert.equal(placeholdersIn(request).length, 2, "the first quotation and the second quotation each became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please He said "see @src/teh-config.ts" and fix the "b" build');
+});
+
+test("a quotation holding a URL reaches the Fixer's model as one placeholder and the main model byte for byte, while a typo and a second quotation after it are handled on their own", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas She wrote "read https://example.com/teh-config now" then teh "c" fails';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('"read'), false, "the Fixer's model did not see the start of the quotation");
+	assert.equal(request.includes("https://"), false, "the Fixer's model did not see the URL on its own");
+	assert.equal(placeholdersIn(request).length, 2, "the first quotation and the second quotation each became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please She wrote "read https://example.com/teh-config now" then the "c" fails');
+});
+
+test("a quotation holding inline code reaches the Fixer's model as one placeholder and the main model byte for byte, while a typo and a second quotation after it are handled on their own", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas say "run `tehConfig` now" and teh "b" build';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('"run'), false, "the Fixer's model did not see the start of the quotation");
+	assert.equal(request.includes("`tehConfig`"), false, "the Fixer's model did not see the inline code on its own");
+	assert.equal(placeholdersIn(request).length, 2, "the first quotation and the second quotation each became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please say "run `tehConfig` now" and the "b" build');
+});
+
 test("a fixed prompt appends one Fixer record to the Correction log under XDG_DATA_HOME", () => {
 	const workspace = makeWorkspace();
 	const typed = "pleas fix teh bug in teh parser";
@@ -1374,23 +1434,25 @@ for (const { mutation, verb } of placeholderMishandlings) {
 	});
 }
 
-test("a Fixer reply that changes a quotation's placeholder is rejected, so the prompt goes on as typed and the Correction log records error", () => {
-	const workspace = makeWorkspace();
-	const typed = 'pleas fix "tehConfig" now';
+for (const { mutation, verb } of placeholderMishandlings) {
+	test(`a Fixer reply that ${verb} a quotation's placeholder is rejected, so the prompt goes on as typed and the Correction log records error`, () => {
+		const workspace = makeWorkspace();
+		const typed = 'pleas fix "tehConfig" now';
 
-	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION: "change",
+		const run = runPi(workspace, typed, {
+			PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION: mutation,
+		});
+
+		assert.equal(run.status, 0, run.stderr);
+		const main = reached(workspace, "prompterize-test");
+		assert.equal(main.length, 1, "the prompt reached the main model once");
+		assert.equal(main[0].messages.at(-1), typed, "the main model received the prompt exactly as typed");
+		const records = fixerRecords(correctionLog(workspace));
+		assert.equal(records.length, 1, "the rejected run was logged");
+		assert.equal(records[0].outcome, "error", "a rejected reply is an error outcome");
+		assert.match(records[0].error ?? "", /placeholder/i, "the record says a placeholder was mishandled");
 	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), typed, "the main model received the prompt exactly as typed");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the rejected run was logged");
-	assert.equal(records[0].outcome, "error", "a rejected reply is an error outcome");
-	assert.match(records[0].error ?? "", /placeholder/i, "the record says a placeholder was mishandled");
-});
+}
 
 /**
  * The pi-quote-clipboard cases, replayed from the Correction log as the Bead records them. Each
