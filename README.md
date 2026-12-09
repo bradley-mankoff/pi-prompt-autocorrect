@@ -148,10 +148,14 @@ it. Delete a word's line to remove it, as with any other word on the list.
 A harvest candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
 change, is not in the Dictionary, and is not already on the Kept words list. A fix that differs
 only in case - `github` to `GitHub`, `i` to `I` - is never a candidate, because the Boss keeps
-those fixes and keeping the typed word would undo them. One ripgrep search over the root's
+those fixes and keeping the typed word would undo them, and neither is a word holding an
+apostrophe - `it's` to `its` stays fixable, and `Cook's` stays on the list only by hand - nor a
+word shorter than four characters, so short names stay hand-added too. One ripgrep search over the root's
 session files, with every candidate as a fixed pattern, finds the files to read; the harvest
-then parses their lines and accepts a word only when it appears in an assistant message exactly
-as typed - its text, or the arguments of its tool calls. Words from your own messages and from
+then parses their lines and accepts a word only when it appears exactly as typed in the text
+parts of an assistant message, outside any quotation, inline code span or code fence there -
+an agent quoting you, a log line or an example is repeating your words, not writing its own.
+Words from your own messages, from tool call arguments and from
 tool results do not count, and neither does a differently-cased writing of the word.
 Accepted words are appended under one comment line, `# added <date> by the weekly harvest`, so you
 can see where each word came from.

@@ -2825,8 +2825,8 @@ function harvestTimes(workspace: Workspace) {
 /** An ISO time `days` before now, for seeding Correction log records and harvest state. */
 const daysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
-/** One hand-written session file under a sessions root, holding the messages one test names. */
-function writeSessionFile(root: string, name: string, messages: Array<{ role: string; text: string }>): void {
+/** One hand-written session file under a sessions root, holding the messages one test names. A message with `toolCall` set is an assistant tool call carrying the text as its argument. */
+function writeSessionFile(root: string, name: string, messages: Array<{ role: string; text: string; toolCall?: boolean }>): void {
 	const folder = join(root, "seeded-project");
 	mkdirSync(folder, { recursive: true });
 
@@ -2839,9 +2839,11 @@ function writeSessionFile(root: string, name: string, messages: Array<{ role: st
 				parentId: index === 0 ? null : `seeded-${name}-${index - 1}`,
 				timestamp: daysAgo(1),
 				message:
-					message.role === "assistant"
-						? { role: "assistant", content: [{ type: "text", text: message.text }] }
-						: { role: "user", content: message.text },
+					message.role === "assistant" && message.toolCall === true
+						? { role: "assistant", content: [{ type: "toolCall", id: `call-${name}-${index}`, name: "bash", arguments: { command: message.text } }] }
+						: message.role === "assistant"
+							? { role: "assistant", content: [{ type: "text", text: message.text }] }
+							: { role: "user", content: message.text },
 			}),
 		),
 	];
@@ -3242,6 +3244,140 @@ test("a harvest that reaches its time limit part-way keeps the words it already 
 	assert.equal(keptWordsText(workspace).includes("firstwordx"), true, "the word accepted before the limit joins the Kept words list");
 	assert.equal(keptWordsText(workspace).includes("secondwordx"), false, "the word past the limit does not join");
 	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged when the limit is reached");
+});
+
+test("an assistant message quoting the Boss's typo does not harvest it, and the same name written bare does", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "quotedwordx", to: "orbit" },
+				{ from: "barewordx", to: "orbit" },
+			],
+		},
+	]);
+	writeSessionFile(root, "quoting.jsonl", [{ role: "assistant", text: 'the boss typed "quotedwordx" yesterday' }]);
+	writeSessionFile(root, "bare.jsonl", [{ role: "assistant", text: "the barewordx is ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "barewordx");
+	await waitForHarvestTime(workspace, root);
+
+	assert.equal(keptWordsText(workspace).includes("quotedwordx"), false, "a typo an agent only quoted never joins");
+	assert.equal(keptWordsText(workspace).split("\n").includes("barewordx"), true, "the word an agent wrote bare joins");
+});
+
+test("a word an assistant wrote only inside curly quotes, inline code or a code fence never joins", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "curlywordx", to: "orbit" },
+				{ from: "inlinewordx", to: "orbit" },
+				{ from: "fencewordx", to: "orbit" },
+				{ from: "settlewordx", to: "orbit" },
+			],
+		},
+	]);
+	const text = "the \u201ccurlywordx\u201d and `inlinewordx` are ready\n```\nfencewordx\n```\nthe settlewordx is ready";
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "settlewordx");
+	await waitForHarvestTime(workspace, root);
+
+	for (const word of ["curlywordx", "inlinewordx", "fencewordx"]) {
+		assert.equal(keptWordsText(workspace).includes(word), false, `${word} written only in a quoted span never joins`);
+	}
+});
+
+test("a word an assistant wrote only in a tool call argument never joins", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "toolargwordx", to: "orbit" },
+				{ from: "textwordx", to: "orbit" },
+			],
+		},
+	]);
+	writeSessionFile(root, "args.jsonl", [{ role: "assistant", text: "grep toolargwordx sessions", toolCall: true }]);
+	writeSessionFile(root, "text.jsonl", [{ role: "assistant", text: "the textwordx is ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "textwordx");
+	await waitForHarvestTime(workspace, root);
+
+	assert.equal(keptWordsText(workspace).includes("toolargwordx"), false, "a word only in a tool call argument never joins");
+});
+
+test("a candidate holding an apostrophe never joins, so grammar fixes stay fixable", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "it's", to: "its" },
+				{ from: "cook's", to: "Cock's" },
+				{ from: "plainwordx", to: "orbit" },
+			],
+		},
+	]);
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the it's and cook's and plainwordx are ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "plainwordx");
+	await waitForHarvestTime(workspace, root);
+
+	const keptLines = keptWordsText(workspace).split("\n");
+	assert.equal(keptLines.includes("it's"), false, "it's stays fixable");
+	assert.equal(keptLines.includes("cook's"), false, "cook's stays hand-added only");
+});
+
+test("a candidate shorter than four letters never joins", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "teh", to: "the" },
+				{ from: "zqx", to: "orbit" },
+				{ from: "longwordx", to: "orbit" },
+			],
+		},
+	]);
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the teh and zqx and longwordx are ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "longwordx");
+	await waitForHarvestTime(workspace, root);
+
+	const keptLines = keptWordsText(workspace).split("\n");
+	assert.equal(keptLines.includes("teh"), false, "teh never joins");
+	assert.equal(keptLines.includes("zqx"), false, "a three-letter candidate never joins");
 });
 
 test("the harvest never delays a prompt, even when searching the sessions root is slow", async () => {

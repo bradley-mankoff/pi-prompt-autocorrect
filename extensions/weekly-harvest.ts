@@ -20,14 +20,19 @@
  * A candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
  * change, not in the Dictionary and not already kept, and not a capitalisation-only fix: a fix
  * whose `from` and `to` differ only in case (github to GitHub, i to I) is a fix the Boss keeps,
- * so keeping the typed word would undo it. Possibly hints are not typo fixes, and a multi-word
+ * so keeping the typed word would undo it. A candidate holding an apostrophe is never offered
+ * either - grammar fixes such as it's to its stay fixable, and a name such as Cook's stays
+ * hand-added - and nor is a candidate shorter than four characters, so j, teh and tk never join
+ * and short real names stay hand-added. Possibly hints are not typo fixes, and a multi-word
  * `from` is a phrase the Fixer changed, not a name, so neither is a candidate. One ripgrep
  * search over the root, with every candidate as a fixed pattern and only the names of matching
  * files asked for, finds the session files to read; each matching line in those files is then
- * parsed, accepting a word only when it appears, exactly as typed, in an assistant message:
- * its text, or the string values in its tool calls' arguments, as the session agent words in
- * `./known-words.ts` treat an assistant message. A differently-cased writing of the word does
- * not count, so an agent's `I` never accepts the typed `i`. Accepted words are appended under
+ * parsed, accepting a word only when it appears, exactly as typed and unquoted, in the text
+ * parts of an assistant message: not in a tool call's arguments, not in a tool result, and not
+ * in a quotation, an inline code span or a code fence inside that text, where an agent quoting
+ * the Boss or the Correction log would otherwise pass the Boss's own typos off as its writing.
+ * A differently-cased writing of the word does not count, so an agent's `I` never accepts the
+ * typed `i`. Accepted words are appended under
  * one comment line, `# added <date> by the weekly harvest`, and only then is the last-harvest
  * time recorded, so a harvest that fails part-way leaves the time unchanged and tries again at
  * the next session start. The harvest gives up after ten seconds, however far it has got, and
@@ -271,10 +276,14 @@ function isTypoFixChange(change: unknown): change is TypoFixChange {
 
 /**
  * The word one typo fix offers the harvest: its `from` when the fix was not undone, its `from`
- * is a single word holding a letter, and it is not a capitalisation-only fix, and nothing
- * otherwise. An Undone change was taken back as a Kept word, and a multi-word `from` is a
- * phrase, so neither offers a word. A fix whose `to` differs from its `from` only in case keeps
- * the Boss's capitalisation working, so offering its `from` would undo that fix from then on.
+ * is a single word holding a letter and at least four characters, it holds no apostrophe, and
+ * it is not a capitalisation-only fix, and nothing otherwise. An Undone change was taken back
+ * as a Kept word, and a multi-word `from` is a phrase, so neither offers a word. A fix whose
+ * `to` differs from its `from` only in case keeps the Boss's capitalisation working, so
+ * offering its `from` would undo that fix from then on, as would offering a grammar fix's
+ * apostrophe word - it's to its, you're to your - however often agents write it. A short
+ * `from` is likewise never offered: a token of fewer than four characters turns up in code
+ * and quoted examples alike, and a short real name stays on the list only by hand.
  */
 function candidateWordOf(change: TypoFixChange): string | undefined {
 	if (change.undone !== undefined) {return undefined;}
@@ -282,6 +291,8 @@ function candidateWordOf(change: TypoFixChange): string | undefined {
 	const word = change.from.trim();
 
 	if (!SINGLE_WORD.test(word) || !HAS_LETTER.test(word)) {return undefined;}
+
+	if (word.length < 4 || word.includes("'")) {return undefined;}
 
 	if (word.toLowerCase() === change.to.trim().toLowerCase()) {return undefined;}
 
@@ -360,7 +371,7 @@ async function acceptWordsInFile(path: string, pending: Set<string>, accepted: A
 		if (!line.includes("assistant")) {continue;}
 
 		for (const agentText of assistantTextsOfLine(line)) {
-			for (const word of agentText.match(WORD_IN_TEXT) ?? []) {
+			for (const word of unquotedText(agentText).match(WORD_IN_TEXT) ?? []) {
 				if (pending.has(word)) {
 					pending.delete(word);
 					accepted.push(word);
@@ -375,8 +386,9 @@ async function acceptWordsInFile(path: string, pending: Set<string>, accepted: A
 /**
  * The texts the assistant message on session line `text` carries: the line is parsed as one
  * session entry, and only an entry whose message is an assistant's counts, in its text parts
- * and in the string values of its tool calls' arguments. A line that does not parse, the Boss's
- * messages, tool results and every other entry carry no writing of an agent's.
+ * alone. A line that does not parse, the Boss's messages, tool calls, tool results and every
+ * other entry carry no writing of an agent's for the harvest: an agent quoting the Boss in a
+ * tool argument is not the agent writing a name in its own reply.
  */
 function assistantTextsOfLine(text: string): Array<string> {
 	let entry: unknown;
@@ -402,7 +414,7 @@ function isAssistantMessage(message: unknown): message is AssistantMessageSlice 
 	return typeof message === "object" && message !== null && "role" in message && message.role === "assistant";
 }
 
-/** The texts one assistant message carries: a string content whole, its text parts, and every string value in its tool calls' arguments. */
+/** The texts one assistant message carries for the harvest: a string content whole, and its text parts. Tool calls carry no text for this pass, however name-shaped their arguments are. */
 function assistantTextsOf(message: AssistantMessageSlice): Array<string> {
 	const { content } = message;
 
@@ -419,37 +431,129 @@ function assistantTextsOf(message: AssistantMessageSlice): Array<string> {
 
 		if (item.type === "text" && "text" in item && typeof item.text === "string") {
 			texts.push(item.text);
-		} else if (item.type === "toolCall" && "arguments" in item && isJsonValue(item.arguments)) {
-			texts.push(...argumentStrings(item.arguments));
 		}
 	}
 
 	return texts;
 }
 
-/** One JSON value, as a tool call's arguments arrive: the shapes the recursion below walks. */
-type JsonValue = string | number | boolean | null | Array<JsonValue> | { [key: string]: JsonValue };
-
-/** Whether `value` is a JSON value, checking every entry of an object or array it holds. */
-function isJsonValue(value: unknown): value is JsonValue {
-	if (value === null || typeof value === "string" || typeof value === "number" || typeof value === "boolean") {return true;}
-
-	if (Array.isArray(value)) {return value.every((entry) => isJsonValue(entry));}
-
-	if (typeof value === "object") {return Object.values(value).every((entry) => isJsonValue(entry));}
-
-	return false;
+/**
+ * `text` with its quoted spans taken out, leaving a space where each stood so the words either
+ * side never join: code fences, inline code spans and double quotations, straight or curly.
+ * An agent quoting the Boss, a log line or an example in any of those is repeating the Boss's
+ * words, not writing its own, so a candidate found only there never earns its place. A fence
+ * runs from its opening line through its closing line, or to the end of the text when it has
+ * no closing line; an inline code span is a run of backticks and a closing run of the same
+ * length; a quotation runs from a straight or curly opening double quote to the next matching
+ * closing quote on the same line, and an unpaired quote mark takes nothing out. Fences are
+ * taken first and quotations last, so a quote mark inside code neither starts nor ends a
+ * quotation, as the protected spans in `./prompterize.ts` are claimed.
+ */
+function unquotedText(text: string): string {
+	return stripQuotations(stripInlineCode(stripFencedBlocks(text)));
 }
 
-/** Every string value inside one tool call's arguments, through nested objects and arrays. The argument names are the tool's, not words the agent chose, so they are left out. */
-function argumentStrings(value: JsonValue): Array<string> {
-	if (typeof value === "string") {return [value];}
+/** `text` with each code fence taken out: its opening line through its closing line, or through the text's end when it has no closing line. */
+function stripFencedBlocks(text: string): string {
+	const kept: Array<string> = [];
+	let openFence: string | undefined;
 
-	if (Array.isArray(value)) {return value.flatMap((entry) => argumentStrings(entry));}
+	for (const line of text.split("\n")) {
+		const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
 
-	if (typeof value === "object" && value !== null) {return Object.values(value).flatMap((entry) => argumentStrings(entry));}
+		if (openFence === undefined) {
+			if (fence !== undefined) {
+				openFence = fence;
+				continue;
+			}
 
-	return [];
+			kept.push(line);
+			continue;
+		}
+
+		const closes = fence !== undefined && fence[0] === openFence[0] && fence.length >= openFence.length && line.trim() === fence;
+
+		if (closes) {openFence = undefined;}
+	}
+
+	return kept.join("\n");
+}
+
+/** `text` with each inline code span taken out: a run of backticks, its text, and a closing run of the same length. A run with no partner is ordinary text and stands. */
+function stripInlineCode(text: string): string {
+	let stripped = "";
+
+	for (let i = 0; i < text.length; ) {
+		if (text[i] !== "`") {
+			stripped += text[i];
+			i += 1;
+			continue;
+		}
+
+		let length = 0;
+
+		while (text[i + length] === "`") {length += 1;}
+
+		let closing = -1;
+
+		for (let j = i + length; j < text.length; ) {
+			if (text[j] !== "`") {
+				j += 1;
+				continue;
+			}
+
+			let run = 0;
+
+			while (text[j + run] === "`") {run += 1;}
+
+			if (run === length) {
+				closing = j;
+				break;
+			}
+
+			j += run;
+		}
+
+		if (closing === -1) {
+			stripped += text.slice(i, i + length);
+			i += length;
+		} else {
+			stripped += " ";
+			i = closing + length;
+		}
+	}
+
+	return stripped;
+}
+
+/** `text` with each double quotation taken out: from a straight or curly opening quote to the next matching closing quote on the same line. An unpaired quote mark takes nothing out. */
+function stripQuotations(text: string): string {
+	let stripped = "";
+
+	for (let i = 0; i < text.length; ) {
+		const closingQuote = text[i] === '"' ? '"' : text[i] === "\u201c" ? "\u201d" : undefined;
+
+		if (closingQuote === undefined) {
+			stripped += text[i];
+			i += 1;
+			continue;
+		}
+
+		let stop = i + 1;
+
+		while (stop < text.length && text[stop] !== "\n" && text[stop] !== closingQuote) {stop += 1;}
+
+		if (stop >= text.length || text[stop] !== closingQuote) {
+			stripped += text[i];
+			i += 1;
+			continue;
+		}
+
+		stripped += " ";
+		i = stop + 1;
+	}
+
+	return stripped;
 }
 
 /**
