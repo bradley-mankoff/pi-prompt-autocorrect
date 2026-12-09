@@ -22,10 +22,11 @@
  * unreported whitespace change, is rejected the same way.
  *
  * After the guard passes, the extension undoes each change that touches a Kept word (see
- * `./known-words.ts`), keeping the reply's other changes: the text the main agent receives is
- * built from the checked text by swapping each undone change back to its typed text at the place
- * the guard's application recorded for it, and the Correction log marks each Undone change
- * with `"undone": "kept word"`.
+ * `./known-words.ts`) — a word on the Kept words list, or a word the main agent wrote earlier
+ * in this session that is not in the Dictionary — keeping the reply's other changes: the text
+ * the main agent receives is built from the checked text by swapping each undone change back
+ * to its typed text at the place the guard's application recorded for it, and the Correction
+ * log marks each Undone change with `"undone": "kept word"`.
  *
  * While the Fixer's model runs, pi's status line shows "fixing prompt…", and Esc aborts the call.
  * The prompt then goes on as typed and the Correction log records the run as cancelled with the
@@ -954,7 +955,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		if (!model) {throw new Error(`the Fixer's model ${settings.model} is not available`);}
 
 		const protectedPrompt = protectSpans(prompt);
-		const knownWords = await loadKnownWords();
+		const knownWords = await loadKnownWords(ctx.sessionManager.getBranch());
 		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text, knownWords);
 
 		const context: Context = {

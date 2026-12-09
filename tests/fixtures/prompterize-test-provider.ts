@@ -30,6 +30,13 @@
  * It also registers one command, /prompterize-test-extension, which sends
  * PROMPTERIZE_TEST_EXTENSION_TEXT as a prompt from an extension. A test uses it to show
  * that an extension's prompt reaches the main model without visiting the Fixer.
+ *
+ * It also registers one tool, prompterize_test_echo, which answers with
+ * PROMPTERIZE_TEST_TOOL_RESULT. When PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS holds a JSON object,
+ * the main model answers its first request in a turn with a call to that tool carrying those
+ * arguments, and answers the request after the tool result with PROMPTERIZE_TEST_REPLY. A test
+ * uses it to put words in a tool call's arguments, and words only a tool result returned, into
+ * the session branch the way a real tool call would.
  */
 import { appendFileSync } from "node:fs";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -57,6 +64,40 @@ const api = "prompterize-test";
 const setting = (name: string, fallback: string): string => process.env[name] ?? fallback;
 
 const mainReply = (): string => setting("PROMPTERIZE_TEST_REPLY", "answered");
+const toolResultText = (): string => setting("PROMPTERIZE_TEST_TOOL_RESULT", "tool result");
+
+/** The tool the main model calls when a test sets PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS. */
+const TEST_TOOL = "prompterize_test_echo";
+
+/**
+ * The arguments a test wants the main model to call TEST_TOOL with, or none. The call happens
+ * only until the turn's context holds a tool result: after that the main model answers with
+ * text, as a model that has seen its tool's answer would.
+ */
+function mainToolArguments(context: Context): Record<string, string> | undefined {
+	const settingValue = process.env.PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS;
+
+	if (settingValue === undefined || context.messages.some((message) => message.role === "toolResult")) {return undefined;}
+
+	const value: unknown = JSON.parse(settingValue);
+
+	if (typeof value !== "object" || value === null || Array.isArray(value)) {
+		throw new Error(`PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS is not a JSON object: ${settingValue}`);
+	}
+
+	const toolArguments: Record<string, string> = {};
+
+	for (const [key, entry] of Object.entries(value)) {
+		if (typeof entry !== "string") {
+			throw new Error(`PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS is not a JSON object of strings: ${settingValue}`);
+		}
+
+		toolArguments[key] = entry;
+	}
+
+	return toolArguments;
+}
+
 const fixReply = (): string => setting("PROMPTERIZE_TEST_FIX", '{"text":"fixed","changes":[]}');
 const fixSubstitutions = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_SUBSTITUTIONS;
 const fixUnreported = (): string | undefined => process.env.PROMPTERIZE_TEST_FIX_UNREPORTED;
@@ -309,6 +350,48 @@ function replyOf(
 	return stream;
 }
 
+/**
+ * One assistant message calling TEST_TOOL with `toolArguments`, as a tool-using model sends it:
+ * the tool call is in the message content, and the stream carries it from start to done.
+ */
+function toolCallReplyOf(requested: Model<Api>, toolArguments: Record<string, string>, signal?: AbortSignal): AssistantMessageEventStream {
+	const stream = createAssistantMessageEventStream();
+	const toolCall = { type: "toolCall" as const, id: "prompterize-test-call", name: TEST_TOOL, arguments: toolArguments };
+
+	const reply: AssistantMessage = {
+		role: "assistant",
+		content: [toolCall],
+		api: requested.api,
+		provider: requested.provider,
+		model: requested.id,
+		usage: {
+			input: 1,
+			output: 1,
+			cacheRead: 0,
+			cacheWrite: 0,
+			totalTokens: 2,
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+		},
+		stopReason: "toolUse",
+		timestamp: Date.now(),
+	};
+
+	const send = () => {
+		if (signal?.aborted) {return;}
+
+		stream.push({ type: "start", partial: reply });
+		stream.push({ type: "toolcall_start", contentIndex: 0, partial: reply });
+		stream.push({ type: "toolcall_delta", contentIndex: 0, delta: JSON.stringify(toolArguments), partial: reply });
+		stream.push({ type: "toolcall_end", contentIndex: 0, toolCall, partial: reply });
+		stream.push({ type: "done", reason: "toolUse", message: reply });
+	};
+
+	if (signal?.aborted) {queueMicrotask(send);}
+	else {setTimeout(send, 0);}
+
+	return stream;
+}
+
 /** The Fixer's model: the reply the test set, after its delay, or the failure the test asked for. */
 const fixerStream = (
 	requested: Model<Api>,
@@ -320,9 +403,13 @@ const fixerStream = (
 	return replyOf(requested, fixReplyFor(promptOf(context)), fixFailure(), fixDelay(), options?.signal);
 };
 
-/** The main model: always answers, so a test can read what the main agent received. */
+/** The main model: a tool call when a test set one for this turn, else its text reply, so a test can read what the main agent received. */
 const mainStream = (requested: Model<Api>, context: Context, options?: SimpleStreamOptions): AssistantMessageEventStream => {
 	record(requested, context, options);
+
+	const toolArguments = mainToolArguments(context);
+
+	if (toolArguments !== undefined) {return toolCallReplyOf(requested, toolArguments, options?.signal);}
 
 	return replyOf(requested, mainReply(), undefined, 0, options?.signal);
 };
@@ -343,6 +430,19 @@ export default function prompterizeTestProvider(pi: ExtensionAPI): void {
 		baseUrl: "http://localhost:0",
 		models: [model("main")],
 		streamSimple: mainStream,
+	});
+
+	pi.registerTool({
+		name: TEST_TOOL,
+		label: "Prompterize test echo",
+		description: "Answers with the text a test set in PROMPTERIZE_TEST_TOOL_RESULT, whatever it was called with.",
+		parameters: {
+			type: "object",
+			properties: { note: { type: "string" } },
+			required: ["note"],
+			additionalProperties: false,
+		},
+		execute: async () => ({ content: [{ type: "text", text: toolResultText() }], details: {} }),
 	});
 
 	pi.registerCommand("prompterize-test-extension", {
