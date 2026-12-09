@@ -608,9 +608,33 @@ function checkPlaceholders(reply: string, spans: Array<ProtectedSpan>): void {
 	}
 }
 
+/** A letter or digit, in any script, for the whole-word checks below. */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
 /** Whether one character is a letter or a digit, for the whole-word checks below. */
 function isLetterOrDigit(character: string | undefined): boolean {
-	return character !== undefined && /[\p{L}\p{N}]/u.test(character);
+	return character !== undefined && LETTER_OR_DIGIT.test(character);
+}
+
+/**
+ * The whole character just before `index` in `text`, or nothing when `index` is at the start: a
+ * character held in two UTF-16 units (a letter outside the basic multilingual plane, say) comes
+ * back as both units, never as the trailing half alone, which is not a letter or a digit.
+ */
+function characterBefore(text: string, index: number): string | undefined {
+	if (index <= 0) {return undefined;}
+
+	const code = text.codePointAt(index - 1);
+
+	// The unit before `index` is the trailing half of a two-unit character, which starts one unit earlier.
+	return code !== undefined && code >= 0xdc_00 && code <= 0xdf_ff ? text.slice(index - 2, index) : text.slice(index - 1, index);
+}
+
+/** The whole character at `index` in `text`, or nothing when `index` is past the end. */
+function characterAt(text: string, index: number): string | undefined {
+	const code = text.codePointAt(index);
+
+	return code === undefined ? undefined : String.fromCodePoint(code);
 }
 
 /**
@@ -623,24 +647,16 @@ function isLetterOrDigit(character: string | undefined): boolean {
 function firstWholeWordOccurrence(text: string, needle: string, fromIndex: number): number {
 	if (needle.length === 0) {return -1;}
 
-	let first: string | undefined;
-	let last: string | undefined;
-
-	for (const character of needle) {
-		first ??= character;
-		last = character;
-	}
-
-	const startsWithLetterOrDigit = isLetterOrDigit(first);
-	const endsWithLetterOrDigit = isLetterOrDigit(last);
+	const startsWithLetterOrDigit = isLetterOrDigit(characterAt(needle, 0));
+	const endsWithLetterOrDigit = isLetterOrDigit(characterBefore(needle, needle.length));
 	let at = text.indexOf(needle, fromIndex);
 
 	while (at >= 0) {
-		const beforeIsWhole = !startsWithLetterOrDigit || !isLetterOrDigit(text[at - 1]);
+		const beforeIsWholeWordBoundary = !startsWithLetterOrDigit || !isLetterOrDigit(characterBefore(text, at));
 		const after = at + needle.length;
-		const afterIsWhole = !endsWithLetterOrDigit || !isLetterOrDigit(text[after]);
+		const afterIsWholeWordBoundary = !endsWithLetterOrDigit || !isLetterOrDigit(characterAt(text, after));
 
-		if (beforeIsWhole && afterIsWhole) {return at;}
+		if (beforeIsWholeWordBoundary && afterIsWholeWordBoundary) {return at;}
 
 		at = text.indexOf(needle, at + 1);
 	}
@@ -663,24 +679,25 @@ function applyChanges(request: string, changes: Array<FixerChange>): string {
 	let searchFrom = 0;
 
 	for (const change of changes) {
-		if ("from" in change) {
-			const at = firstWholeWordOccurrence(applied, change.from, searchFrom);
+		const isTypoFix = "from" in change;
+		const needle = isTypoFix ? change.from : change.word;
+		const at = firstWholeWordOccurrence(applied, needle, searchFrom);
 
-			if (at < 0) {throw new Error(`the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`);}
-
-			applied = applied.slice(0, at) + change.to + applied.slice(at + change.from.length);
-			searchFrom = at + change.to.length;
-			continue;
+		if (at < 0) {
+			throw new Error(
+				isTypoFix
+					? `the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`
+					: `the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`,
+			);
 		}
 
-		const at = firstWholeWordOccurrence(applied, change.word, searchFrom);
+		// A typo fix replaces its word; a possibly hint is inserted right after its word, replacing nothing.
+		const inserted = isTypoFix ? change.to : ` (possibly ${change.possibly.join(" or ")})`;
+		const insertAt = isTypoFix ? at : at + needle.length;
+		const removedLength = isTypoFix ? needle.length : 0;
 
-		if (at < 0) {throw new Error(`the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`);}
-
-		const hint = ` (possibly ${change.possibly.join(" or ")})`;
-		const afterWord = at + change.word.length;
-		applied = applied.slice(0, afterWord) + hint + applied.slice(afterWord);
-		searchFrom = afterWord + hint.length;
+		applied = applied.slice(0, insertAt) + inserted + applied.slice(insertAt + removedLength);
+		searchFrom = insertAt + inserted.length;
 	}
 
 	return applied;
