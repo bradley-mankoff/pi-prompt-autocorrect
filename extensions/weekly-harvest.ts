@@ -18,17 +18,23 @@
  * from the environment again once the harvest is running in the background.
  *
  * A candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
- * change, not in the Dictionary and not already kept. Possibly hints are not typo fixes, and a
- * multi-word `from` is a phrase the Fixer changed, not a name, so neither is a candidate. For
- * each candidate the harvest searches the root's session files with ripgrep as a fixed whole
- * word, then parses each matching line and accepts the word only when it appears in an
- * assistant message: its text, or the string values in its tool calls' arguments, as the
- * session agent words in `./known-words.ts` treat an assistant message. Accepted words are
- * appended under one comment line, `# added <date> by the weekly harvest`, and only then is
- * the last-harvest time recorded, so a harvest that fails part-way leaves the time unchanged
- * and tries again at the next session start. The harvest gives up after ten seconds, however
- * far it has got, and any failure ends it quietly: the caller launches it without awaiting it,
- * so it never delays a prompt.
+ * change, not in the Dictionary and not already kept, and not a capitalisation-only fix: a fix
+ * whose `from` and `to` differ only in case (github to GitHub, i to I) is a fix the Boss keeps,
+ * so keeping the typed word would undo it. Possibly hints are not typo fixes, and a multi-word
+ * `from` is a phrase the Fixer changed, not a name, so neither is a candidate. One ripgrep
+ * search over the root, with every candidate as a fixed pattern and only the names of matching
+ * files asked for, finds the session files to read; each matching line in those files is then
+ * parsed, accepting a word only when it appears, exactly as typed, in an assistant message:
+ * its text, or the string values in its tool calls' arguments, as the session agent words in
+ * `./known-words.ts` treat an assistant message. A differently-cased writing of the word does
+ * not count, so an agent's `I` never accepts the typed `i`. Accepted words are appended under
+ * one comment line, `# added <date> by the weekly harvest`, and only then is the last-harvest
+ * time recorded, so a harvest that fails part-way leaves the time unchanged and tries again at
+ * the next session start. The harvest gives up after ten seconds, however far it has got, and
+ * any failure ends it quietly: the caller launches it without awaiting it, so it never delays
+ * a prompt. Words already accepted when the limit is reached are kept on the list either way,
+ * so a slow first harvest over every session on this Mac still adds the names it found before
+ * giving up, and the next session start resumes with the rest because the time was not recorded.
  */
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -44,8 +50,8 @@ const HARVEST_TIMEOUT_MS = 10_000;
 /** One word: letters and digits joined by an apostrophe, a hyphen or an underscore between them. */
 const SINGLE_WORD = /^[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*$/u;
 
-/** A character that joins a word: a letter, a digit, an apostrophe, a hyphen or an underscore. */
-const WORD_CHARACTER = /[\p{L}\p{N}'_-]/u;
+/** One word in a piece of agent-written text: letters and digits joined by an apostrophe, a hyphen or an underscore between them, exactly as the session agent words in `./known-words.ts` read them. */
+const WORD_IN_TEXT = /[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*/gu;
 
 /** Whether a word holds a letter: a word of digits alone is not a name an agent chose. */
 const HAS_LETTER = /[\p{L}]/u;
@@ -58,15 +64,16 @@ const runningRoots = new Set<string>();
  * accepts to the Kept words list at `keptPath` and recording the time under the root. The
  * caller launches this without awaiting it, on pi's `session_start`, so it never delays a
  * prompt. The promise never rejects: any failure ends the harvest quietly and leaves the
- * last-harvest time unchanged, so the next session start tries again.
+ * last-harvest time unchanged, so the next session start tries again. `timeoutMs` is how long
+ * the harvest may run before it gives up, ten seconds unless a caller says otherwise.
  */
-export async function runWeeklyHarvest(pi: ExtensionAPI, sessionsRoot: string, keptPath: string): Promise<void> {
+export async function runWeeklyHarvest(pi: Pick<ExtensionAPI, "exec">, sessionsRoot: string, keptPath: string, timeoutMs: number = HARVEST_TIMEOUT_MS): Promise<void> {
 	if (runningRoots.has(sessionsRoot)) {return;}
 
 	runningRoots.add(sessionsRoot);
 
 	try {
-		await harvest(pi, sessionsRoot, keptPath, Date.now() + HARVEST_TIMEOUT_MS);
+		await harvest(pi, sessionsRoot, keptPath, Date.now() + timeoutMs);
 	} catch {
 		// A failed harvest ends quietly and leaves the last-harvest time unchanged, so the next
 		// session start tries again: whatever the harvest does, it costs the Boss nothing.
@@ -76,7 +83,7 @@ export async function runWeeklyHarvest(pi: ExtensionAPI, sessionsRoot: string, k
 }
 
 /** The harvest itself, throwing on any failure so the caller above can end it quietly with the time unchanged. */
-async function harvest(pi: ExtensionAPI, sessionsRoot: string, keptPath: string, deadline: number): Promise<void> {
+async function harvest(pi: Pick<ExtensionAPI, "exec">, sessionsRoot: string, keptPath: string, deadline: number): Promise<void> {
 	const dataDir = dirname(keptPath);
 	const statePath = join(dataDir, "kept-words-harvest.json");
 	const state = await readHarvestState(statePath);
@@ -94,15 +101,22 @@ async function harvest(pi: ExtensionAPI, sessionsRoot: string, keptPath: string,
 	const candidates = await harvestCandidates(join(dataDir, "corrections.jsonl"), since, knownWords);
 	const accepted: Array<string> = [];
 
-	for (const candidate of candidates) {
-		if (await agentWroteWord(pi, sessionsRoot, candidate, deadline)) {accepted.push(candidate);}
+	try {
+		await agentWroteCandidates(pi, sessionsRoot, candidates, deadline, accepted);
+
+		if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+	} catch (error) {
+		// Words accepted before the failure are kept even though the pass failed: on a first
+		// harvest over every session on this Mac the limit can arrive with names already found,
+		// and throwing them away would make every later start repeat the same search for the
+		// same nothing. The last-harvest time still stands, so the next start resumes with the
+		// words not yet found rather than losing the week.
+		await appendAcceptedWords(keptPath, keptText, candidates, accepted, new Date(now)).catch(() => undefined);
+
+		throw error;
 	}
 
-	if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
-
-	if (accepted.length > 0) {
-		await appendHarvestedWords(keptPath, keptText, accepted, new Date(now));
-	}
+	await appendAcceptedWords(keptPath, keptText, candidates, accepted, new Date(now));
 
 	// The time is recorded last, after every word is written: recording it earlier would lose
 	// a failed harvest's words for a week, while recording it now means a failure here only
@@ -212,11 +226,9 @@ async function harvestCandidates(
 
 			if (word === undefined) {continue;}
 
-			const lowered = word.toLowerCase();
+			if (seen.has(word)) {continue;}
 
-			if (seen.has(lowered)) {continue;}
-
-			seen.add(lowered);
+			seen.add(word);
 
 			if (knownWords.isInDictionary(word) || knownWords.isKeptWord(word)) {continue;}
 
@@ -258,9 +270,11 @@ function isTypoFixChange(change: unknown): change is TypoFixChange {
 }
 
 /**
- * The word one typo fix offers the harvest: its `from` when the fix was not undone and its
- * `from` is a single word holding a letter, and nothing otherwise. An Undone change was taken
- * back as a Kept word, and a multi-word `from` is a phrase, so neither offers a word.
+ * The word one typo fix offers the harvest: its `from` when the fix was not undone, its `from`
+ * is a single word holding a letter, and it is not a capitalisation-only fix, and nothing
+ * otherwise. An Undone change was taken back as a Kept word, and a multi-word `from` is a
+ * phrase, so neither offers a word. A fix whose `to` differs from its `from` only in case keeps
+ * the Boss's capitalisation working, so offering its `from` would undo that fix from then on.
  */
 function candidateWordOf(change: TypoFixChange): string | undefined {
 	if (change.undone !== undefined) {return undefined;}
@@ -269,71 +283,115 @@ function candidateWordOf(change: TypoFixChange): string | undefined {
 
 	if (!SINGLE_WORD.test(word) || !HAS_LETTER.test(word)) {return undefined;}
 
+	if (word.toLowerCase() === change.to.trim().toLowerCase()) {return undefined;}
+
 	return word;
 }
 
 /**
- * Whether an agent wrote `candidate` in a reply in any session under `sessionsRoot`: ripgrep
- * finds the session files holding the word as a fixed whole word, and each matching line is
- * parsed, accepting the word only when it appears in an assistant message on that line. Ripgrep
- * answering with no match is an answer, not a failure; ripgrep missing, failing or running past
- * the deadline fails the harvest.
+ * Which of `candidates` an agent wrote in a reply in any session under `sessionsRoot`, added to
+ * `accepted` as each is found so a failure part-way keeps the words already accepted. One
+ * ripgrep search carries every candidate as a fixed pattern and asks only for the names of the
+ * files holding a match, so the search scans the root once however many candidates there are
+ * and its output stays small however long the matching session lines are. Each named file is
+ * then read line by line, accepting a word only when it appears, exactly as typed, in an
+ * assistant message on a line. Ripgrep answering with no match is an answer, not a failure;
+ * ripgrep missing, failing, a file it named that cannot be read, or running past the deadline
+ * fails the harvest.
  */
-async function agentWroteWord(pi: ExtensionAPI, sessionsRoot: string, candidate: string, deadline: number): Promise<boolean> {
+async function agentWroteCandidates(
+	pi: Pick<ExtensionAPI, "exec">,
+	sessionsRoot: string,
+	candidates: Array<string>,
+	deadline: number,
+	accepted: Array<string>,
+): Promise<void> {
+	if (candidates.length === 0) {return;}
+
 	const remaining = deadline - Date.now();
 
 	if (remaining <= 0) {throw new Error("the harvest gave up after ten seconds");}
 
-	const { code, stdout } = await pi.exec(
-		"rg",
-		["-F", "-w", "-i", "--no-messages", "-e", candidate, "."],
-		{ cwd: sessionsRoot, timeout: remaining },
-	);
+	const args = ["-F", "-w", "-l", "--no-messages", ...candidates.flatMap((candidate) => ["-e", candidate]), "."];
 
-	if (code === 1) {return false;}
+	const { code, stdout } = await pi.exec("rg", args, { cwd: sessionsRoot, timeout: remaining });
+
+	if (code === 1) {return;}
 
 	if (code !== 0) {throw new Error(`ripgrep searching the sessions root failed with ${code}`);}
 
 	if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
 
-	for (const line of stdout.split("\n")) {
-		const text = matchingLineText(line);
+	const pending = new Set(candidates);
 
-		if (text !== undefined && assistantWroteWord(text, candidate)) {return true;}
+	for (const file of stdout.split("\n")) {
+		if (file.trim().length === 0 || pending.size === 0) {continue;}
+
+		await acceptWordsInFile(join(sessionsRoot, file), pending, accepted, deadline);
 	}
-
-	return false;
-}
-
-/** The session line in one ripgrep match, after the file path ripgrep prefixes it with; nothing for a line that is not a match. */
-function matchingLineText(line: string): string | undefined {
-	const separator = line.indexOf(":");
-
-	if (separator < 0) {return undefined;}
-
-	return line.slice(separator + 1);
 }
 
 /**
- * Whether the session line `text` holds `candidate` in an assistant message: the line is parsed
- * as one session entry, and only an entry whose message is an assistant's counts, in its text
- * parts and in the string values of its tool calls' arguments. A line that does not parse, the
- * Boss's messages, tool results and every other entry hold no writing of an agent's.
+ * Accept, from the session file at `path`, each still-pending candidate an assistant message on
+ * one of its lines wrote exactly as typed, removing it from `pending` and adding it to
+ * `accepted`. The file is read whole and its lines scanned in order, checking the deadline as
+ * the scan goes, so a long file cannot carry the harvest past its limit unchecked. A line is
+ * parsed only when it could be an assistant entry at all - every such entry's JSON holds the
+ * word assistant as the role's value, whatever order pi writes its keys in - and a parsed
+ * assistant message contributes its words to check against `pending`, so the scan costs one
+ * parse per assistant line however many candidates remain. Reading past the deadline fails
+ * the harvest with the words accepted so far standing in `accepted`.
  */
-function assistantWroteWord(text: string, candidate: string): boolean {
+async function acceptWordsInFile(path: string, pending: Set<string>, accepted: Array<string>, deadline: number): Promise<void> {
+	const text = await readFile(path, "utf8");
+	let sinceDeadlineCheck = 0;
+
+	for (const line of text.split("\n")) {
+		sinceDeadlineCheck += 1;
+
+		if (sinceDeadlineCheck >= 512) {
+			sinceDeadlineCheck = 0;
+
+			if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+		}
+
+		if (pending.size === 0) {break;}
+
+		if (!line.includes("assistant")) {continue;}
+
+		for (const agentText of assistantTextsOfLine(line)) {
+			for (const word of agentText.match(WORD_IN_TEXT) ?? []) {
+				if (pending.has(word)) {
+					pending.delete(word);
+					accepted.push(word);
+				}
+			}
+		}
+	}
+
+	if (pending.size > 0 && Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+}
+
+/**
+ * The texts the assistant message on session line `text` carries: the line is parsed as one
+ * session entry, and only an entry whose message is an assistant's counts, in its text parts
+ * and in the string values of its tool calls' arguments. A line that does not parse, the Boss's
+ * messages, tool results and every other entry carry no writing of an agent's.
+ */
+function assistantTextsOfLine(text: string): Array<string> {
 	let entry: unknown;
 
 	try {
 		entry = JSON.parse(text);
 	} catch {
-		return false;
+		return [];
 	}
 
-	if (typeof entry !== "object" || entry === null || !("message" in entry)) {return false;}
+	if (typeof entry !== "object" || entry === null || !("message" in entry)) {return [];}
 
-	if (!isAssistantMessage(entry.message)) {return false;}
+	if (!isAssistantMessage(entry.message)) {return [];}
 
-	return assistantTextsOf(entry.message).some((agentText) => holdsWholeWord(agentText, candidate));
+	return assistantTextsOf(entry.message);
 }
 
 /** The slice of one assistant message that this module reads: its role, and what it carries. */
@@ -394,24 +452,24 @@ function argumentStrings(value: JsonValue): Array<string> {
 	return [];
 }
 
-/** Whether `text` holds `word` as a whole word, ignoring case: no word character on either side of it. */
-function holdsWholeWord(text: string, word: string): boolean {
-	const loweredText = text.toLowerCase();
-	const loweredWord = word.toLowerCase();
-	let at = loweredText.indexOf(loweredWord);
+/**
+ * Append the words in `accepted` to the Kept words list at `path`, in the order `candidates`
+ * holds them, under one comment line naming the date. Nothing is appended when no word was
+ * accepted.
+ */
+async function appendAcceptedWords(
+	path: string,
+	existingText: string,
+	candidates: Array<string>,
+	accepted: Array<string>,
+	date: Date,
+): Promise<void> {
+	const acceptedSet = new Set(accepted);
+	const words = candidates.filter((candidate) => acceptedSet.has(candidate));
 
-	while (at >= 0) {
-		const before = at > 0 ? loweredText[at - 1] : undefined;
-		const after = loweredText[at + loweredWord.length];
-		const wholeBefore = before === undefined || !WORD_CHARACTER.test(before);
-		const wholeAfter = after === undefined || !WORD_CHARACTER.test(after);
+	if (words.length === 0) {return;}
 
-		if (wholeBefore && wholeAfter) {return true;}
-
-		at = loweredText.indexOf(loweredWord, at + 1);
-	}
-
-	return false;
+	await appendHarvestedWords(path, existingText, words, date);
 }
 
 /**
@@ -421,7 +479,11 @@ function holdsWholeWord(text: string, word: string): boolean {
  * one first, so the comment starts on its own line.
  */
 async function appendHarvestedWords(path: string, existingText: string, words: Array<string>, date: Date): Promise<void> {
-	const dateText = date.toISOString().slice(0, 10);
+	// The local date, not the UTC one: in the Boss's evening in US time the UTC date is already
+	// tomorrow, and the line is his record of when the harvest ran.
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+	const dateText = `${date.getFullYear()}-${month}-${day}`;
 	const addition = `# added ${dateText} by the weekly harvest\n${words.join("\n")}\n`;
 	const prefix = existingText.length > 0 && !existingText.endsWith("\n") ? "\n" : "";
 

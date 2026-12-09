@@ -146,10 +146,13 @@ that root: a typo only you make, such as `jsut`, never joins, because no assista
 it. Delete a word's line to remove it, as with any other word on the list.
 
 A harvest candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
-change, is not in the Dictionary, and is not already on the Kept words list. For each candidate the
-harvest searches the root's session files with ripgrep as a fixed whole word, then parses each
-matching line and accepts the word only when it appears in an assistant message - its text, or the
-arguments of its tool calls. Words from your own messages and from tool results do not count.
+change, is not in the Dictionary, and is not already on the Kept words list. A fix that differs
+only in case - `github` to `GitHub`, `i` to `I` - is never a candidate, because the Boss keeps
+those fixes and keeping the typed word would undo them. One ripgrep search over the root's
+session files, with every candidate as a fixed pattern, finds the files to read; the harvest
+then parses their lines and accepts a word only when it appears in an assistant message exactly
+as typed - its text, or the arguments of its tool calls. Words from your own messages and from
+tool results do not count, and neither does a differently-cased writing of the word.
 Accepted words are appended under one comment line, `# added <date> by the weekly harvest`, so you
 can see where each word came from.
 
@@ -159,7 +162,9 @@ each harvest their own sessions root on their own week. A root with no recorded 
 whole Correction log, so names from before the harvest existed join on the first run; later
 harvests for that root read only the records since its last harvest. The harvest gives up after
 ten seconds, and on any failure - an unreadable file, a failing search - it ends quietly and
-leaves the last-harvest time unchanged, so the next session start tries again.
+leaves the last-harvest time unchanged, so the next session start tries again. Words it already
+accepted before giving up stay on the list, so a slow first harvest over several gigabytes of
+sessions still adds the names it found.
 
 ### Skip prefix
 

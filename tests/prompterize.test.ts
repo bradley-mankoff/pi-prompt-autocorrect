@@ -15,8 +15,11 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
+import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { javaScriptTypoCases, pythonTypoCases, swiftTypoCases, typescriptTypoCases } from './fixtures/real-name-harvest/cases.ts';
 import type { TypoCase } from './fixtures/real-name-harvest/cases.ts';
+import { runWeeklyHarvest } from "../extensions/weekly-harvest.ts";
+import { loadKnownWords } from "../extensions/known-words.ts";
 
 const root = join(import.meta.dirname, "..");
 const extension = join(root, "extensions", "prompterize.ts");
@@ -2910,11 +2913,21 @@ async function waitForHarvestTime(workspace: Workspace, root: string): Promise<v
 	}, `the harvest to record a time for ${root}`, 30_000);
 }
 
-/** Pause long enough for a harvest that adds nothing and records nothing new to have run its course. */
-async function pauseBriefly(): Promise<void> {
-	await new Promise<void>((resolve) => {
-		setTimeout(resolve, 750);
-	});
+/** The local calendar date of `date`, as the harvest writes it in its `# added` line. */
+function localDateText(date: Date): string {
+	const month = String(date.getMonth() + 1).padStart(2, "0");
+	const day = String(date.getDate()).padStart(2, "0");
+
+	return `${date.getFullYear()}-${month}-${day}`;
+}
+
+/**
+ * A pi stand-in for calling the harvest directly, where only `exec` is used: ripgrep's side of
+ * pi, at the edge the harvest already crosses. A test awaits the harvest itself, so it knows
+ * the background pass has finished rather than guessing from a pause.
+ */
+function fakePi(exec: ExtensionAPI["exec"]): Pick<ExtensionAPI, "exec"> {
+	return { exec };
 }
 
 test("starting a session harvests the word an assistant message wrote and leaves the word only a user message wrote", async () => {
@@ -2932,6 +2945,8 @@ test("starting a session harvests the word an assistant message wrote and leaves
 	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
 	writeSessionFile(root, "user.jsonl", [{ role: "user", text: "please check onlyuserword" }]);
 
+	const harvestDateBefore = localDateText(new Date());
+
 	await runInteractiveSession(workspace, "fix teh parser", {
 		sessionDir,
 		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
@@ -2940,7 +2955,12 @@ test("starting a session harvests the word an assistant message wrote and leaves
 	await waitForHarvestTime(workspace, root);
 
 	const text = keptWordsText(workspace);
-	assert.match(text, /# added \d{4}-\d{2}-\d{2} by the weekly harvest\nzorbix\n/, "zorbix joins under a dated harvest line");
+	const harvestDateAfter = localDateText(new Date());
+	assert.ok(
+		text.includes(`# added ${harvestDateBefore} by the weekly harvest\nzorbix\n`) ||
+			text.includes(`# added ${harvestDateAfter} by the weekly harvest\nzorbix\n`),
+		"zorbix joins under a dated harvest line naming the local date",
+	);
 	assert.equal(text.includes("onlyuserword"), false, "a word only the Boss wrote never joins");
 	const times = harvestTimes(workspace);
 	assert.deepEqual(Object.keys(times), [root], "the harvest state records this sessions root");
@@ -2949,31 +2969,27 @@ test("starting a session harvests the word an assistant message wrote and leaves
 
 test("starting another session within the week adds nothing, and the recorded harvest time stands", async () => {
 	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [{ time: daysAgo(30), changes: [{ from: "zorbix", to: "orbit" }] }]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "zorbix");
-	await waitForHarvestTime(workspace, root);
-	const firstTimes = harvestTimes(workspace);
-
-	// A week has not passed, so the next session's harvest must not read the log again, even
-	// though a new word was changed and an agent has since written it under the same root.
+	const { root } = makeSessionsRoot(workspace, "sessions");
+	const seededState = `${JSON.stringify({ [root]: daysAgo(0) }, null, 2)}\n`;
+	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
+	writeFileSync(harvestState(workspace), seededState);
 	writeCorrectionLog(workspace, [{ time: daysAgo(0), changes: [{ from: "secondweekword", to: "orbit" }] }]);
 	writeSessionFile(root, "later.jsonl", [{ role: "assistant", text: "the secondweekword is ready" }]);
+	let searches = 0;
 
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	const pi = fakePi(async () => {
+		searches += 1;
+
+		return { stdout: "", stderr: "", code: 1, killed: false };
 	});
-	await pauseBriefly();
 
+	// Called directly and awaited, so the test knows the pass has finished: within the week it
+	// must not even search the sessions root, let alone add the new word.
+	await runWeeklyHarvest(pi, root, keptWordsList(workspace));
+
+	assert.equal(searches, 0, "within the week the harvest does not search the sessions root");
 	assert.equal(keptWordsText(workspace).includes("secondweekword"), false, "within the week nothing is added");
-	assert.deepEqual(harvestTimes(workspace), firstTimes, "the recorded harvest time is unchanged");
+	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged");
 });
 
 
@@ -3084,9 +3100,9 @@ test("Dictionary words, Kept words and Undone changes are never harvest candidat
 	assert.deepEqual(keptLines, ["herdr", "zorbix"], "only the genuine candidate joins the words already kept");
 });
 
-test("a harvest that fails leaves the last-harvest time unchanged and the session goes on", async () => {
+test("a harvest that fails leaves the last-harvest time unchanged and ends quietly", async () => {
 	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	const { root } = makeSessionsRoot(workspace, "sessions");
 	const seededState = `${JSON.stringify({ [root]: daysAgo(8) }, null, 2)}\n`;
 	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
 	writeFileSync(harvestState(workspace), seededState);
@@ -3094,16 +3110,138 @@ test("a harvest that fails leaves the last-harvest time unchanged and the sessio
 	mkdirSync(keptWordsList(workspace), { recursive: true });
 	writeCorrectionLog(workspace, [{ time: daysAgo(1), changes: [{ from: "zorbix", to: "orbit" }] }]);
 	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
+	const pi = fakePi(async () => ({ stdout: "./seeded-project/assistant.jsonl\n", stderr: "", code: 0, killed: false }));
+
+	// Awaiting the harvest itself is the settled point: it resolves rather than rejecting, so a
+	// caller that launches it unawaited on session_start is never disturbed by the failure.
+	await runWeeklyHarvest(pi, root, keptWordsList(workspace));
+
+	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged after the failure");
+});
+
+test("a capitalisation-only fix never joins the Kept words list, even when an agent wrote the word as typed", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	// github to GitHub and zorbixx to Zorbixx differ only in case: the Boss keeps those fixes,
+	// so keeping the typed word would undo every later fix of the same word.
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "github", to: "GitHub" },
+				{ from: "zorbixx", to: "Zorbixx" },
+			],
+		},
+	]);
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the github and zorbixx and GitHub are ready" }]);
 
 	await runInteractiveSession(workspace, "fix teh parser", {
 		sessionDir,
 		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
-	await pauseBriefly();
+	// The harvest records its time only after it has searched, so this settles the pass.
+	await waitForHarvestTime(workspace, root);
 
-	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged after the failure");
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt still reached the main model");
+	assert.equal(keptWordsText(workspace).includes("github"), false, "a capitalisation-only fix does not keep github");
+	assert.equal(keptWordsText(workspace).includes("zorbixx"), false, "a capitalisation-only fix does not keep zorbixx");
+});
+
+test("a differently-cased word in an assistant message does not accept the word as typed", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [{ time: daysAgo(30), changes: [{ from: "zorbix", to: "orbit" }] }]);
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the ZORBIX is ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForHarvestTime(workspace, root);
+
+	assert.equal(keptWordsText(workspace).includes("zorbix"), false, "ZORBIX written by an agent does not keep the typed zorbix");
+});
+
+test("a harvest over many candidates adds every word an agent wrote", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	const words = Array.from({ length: 200 }, (_unused, index) => `candidateword${index}`);
+	writeCorrectionLog(workspace, [
+		{ time: daysAgo(30), changes: words.map((word) => ({ from: word, to: "orbit" })) },
+	]);
+	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: words.join(" and ") }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForHarvestTime(workspace, root);
+
+	const keptLines = keptWordsText(workspace)
+		.split("\n")
+		.filter((line) => line.length > 0 && !line.startsWith("#"));
+
+	assert.deepEqual(keptLines, words, "every candidate an agent wrote joins, in Correction log order");
+});
+
+test("a harvest that reaches its time limit part-way keeps the words it already accepted and records no time", async () => {
+	const workspace = makeWorkspace();
+	const { root } = makeSessionsRoot(workspace, "sessions");
+	const seededState = `${JSON.stringify({ [root]: daysAgo(8) }, null, 2)}\n`;
+	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
+	writeFileSync(harvestState(workspace), seededState);
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(1),
+			changes: [
+				{ from: "firstwordx", to: "orbit" },
+				{ from: "secondwordx", to: "orbit" },
+			],
+		},
+	]);
+	writeSessionFile(root, "first.jsonl", [{ role: "assistant", text: "the firstwordx is ready" }]);
+
+	// The second session file buries its only assistant writing of secondwordx after a long run
+	// of lines naming it in user messages, so the pass reaches its limit while reading it.
+	const folder = join(root, "seeded-project");
+
+	const fillerLine = JSON.stringify({
+		type: "message",
+		id: "filler",
+		parentId: null,
+		timestamp: daysAgo(1),
+		message: { role: "user", content: "please check secondwordx, assistant, in the long filler text that follows here" },
+	});
+
+	const filler = Array.from({ length: 400_000 }, () => fillerLine).join("\n");
+
+	const buried = JSON.stringify({
+		type: "message",
+		id: "buried",
+		parentId: null,
+		timestamp: daysAgo(1),
+		message: { role: "assistant", content: [{ type: "text", text: "the secondwordx is ready" }] },
+	});
+
+	writeFileSync(join(folder, "second.jsonl"), `${filler}\n${buried}\n`);
+
+	// Ripgrep at pi's edge, answering at once with both files: the limit, not the search, ends
+	// the pass. The budget is a hundred and fifty milliseconds where ten seconds is the
+	// harvest's own limit, passed in so the test need not wait the ten out. The Dictionary,
+	// loaded once per pi process, is warmed first so its load is not charged to the budget.
+	await loadKnownWords([], keptWordsList(workspace));
+
+	const pi = fakePi(async () => ({
+		stdout: "./seeded-project/first.jsonl\n./seeded-project/second.jsonl\n",
+		stderr: "",
+		code: 0,
+		killed: false,
+	}));
+
+	await runWeeklyHarvest(pi, root, keptWordsList(workspace), 150);
+
+	assert.equal(keptWordsText(workspace).includes("firstwordx"), true, "the word accepted before the limit joins the Kept words list");
+	assert.equal(keptWordsText(workspace).includes("secondwordx"), false, "the word past the limit does not join");
+	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged when the limit is reached");
 });
 
 test("the harvest never delays a prompt, even when searching the sessions root is slow", async () => {
