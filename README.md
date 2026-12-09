@@ -58,6 +58,16 @@ close to it. The match ignores case, underscores, hyphens and dots, and allows a
 missing or extra letters, so `authsession`, `auth_sesion` and `src/auth-sesion.ts` all find
 `src/auth-session.ts`.
 
+Ordinary English words are not looked up at all. Before any comparison, real-name lookup skips a
+word that is in the Dictionary - the English word list the package ships, some 274,000 words from
+sindresorhus's `word-list`, loaded once per pi process and checked ignoring case - and skips a
+Kept word (see Kept words below). So `still` is not offered `SKILL.md`, `settings` is not offered
+`settings.json`, and `claude` is never turned into `CLAUDE.md`. A misspelt name such as
+`authsesion` is in neither the Dictionary nor the Kept words list, so it still finds
+`src/auth-session.ts`. A word that looks like a path or symbol - holding a dot inside it, a slash
+or an underscore, or a capital after its first letter - is still looked up, because such a word is
+never in the Dictionary as typed.
+
 Only those close matches go to the Fixer's model, each beside the word it is close to: never the
 repo's whole file list or symbol list, and never the conversation. The Fixer's model maps a word
 to the real name when it is clearly the one meant. When no real name is a confident match, it

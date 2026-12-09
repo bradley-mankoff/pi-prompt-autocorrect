@@ -1,12 +1,13 @@
 /**
- * Known words: the words the Fixer must never change, and the one question every caller asks
- * about them, whether a text touches a Kept word.
+ * Known words: the words the Fixer must never change, the ordinary English words it need not
+ * look up among real names, and the questions every caller asks about them.
  *
  * A Kept word is a word on the Kept words list: the plain-text file beside the Correction log,
  * outside every repo, that the Boss edits by hand. The package ships no Kept words, so a
- * missing list keeps nothing. Later work adds the Dictionary and the session's agent words
- * behind this same question, so the Fixer and real-name lookup ask here and never know where
- * a kept word came from.
+ * missing list keeps nothing. The Dictionary is sindresorhus's `word-list` package (MIT), the
+ * English word list the package ships, loaded once per pi process and checked case-insensitively.
+ * Later work adds the session's agent words behind this same question, so the Fixer and
+ * real-name lookup ask here and never know where a known word came from.
  *
  * The list is `$XDG_DATA_HOME/pi-prompterize/kept-words.txt`, falling back to
  * `~/.local/share/pi-prompterize/kept-words.txt` when `XDG_DATA_HOME` is unset: the same folder
@@ -14,22 +15,32 @@
  * ignored, and matching ignores case. A missing or unreadable list is treated as empty, so a
  * broken file never stops a prompt.
  */
+import { readFileSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import wordListPath from "word-list";
 
-/** The Kept words one Fixer run answers with. */
-export type KeptWords = {
+/** The known words one Fixer run answers with: the Kept words, and whether a word is in the
+ * Dictionary. */
+export type KnownWords = {
 	/**
 	 * Whether `text` holds a Kept word as a whole word, ignoring case: a typo fix whose `from`
 	 * holds one, a possibly hint whose word is one, and a suspect word that is one all touch a
 	 * Kept word, while a kept word buried inside a longer word does not.
 	 */
 	touchesKeptWord(text: string): boolean;
+	/** Whether `word` is itself a Kept word, ignoring case. */
+	isKeptWord(word: string): boolean;
+	/** Whether `word` is in the Dictionary, ignoring case. The Dictionary loads once per pi process. */
+	isInDictionary(word: string): boolean;
 };
 
 /** A character that joins a word: a letter, a digit, an apostrophe, a hyphen or an underscore. */
 const WORD_CHARACTER = /[\p{L}\p{N}'_-]/u;
+
+/** The Dictionary's words, loaded on first use and then kept for the rest of this pi process. */
+let dictionaryWords: ReadonlySet<string> | undefined;
 
 /** The Kept words list's one file, outside every repo: under XDG_DATA_HOME, or ~/.local/share. */
 export function keptWordsListPath(): string {
@@ -39,10 +50,10 @@ export function keptWordsListPath(): string {
 }
 
 /**
- * Read the Kept words list and answer with its words. A list that cannot be read is an empty
+ * Read the Kept words list and answer with the known words. A list that cannot be read is an empty
  * list: the prompt goes on with nothing kept rather than stopping on a broken file.
  */
-export async function loadKeptWords(): Promise<KeptWords> {
+export async function loadKnownWords(): Promise<KnownWords> {
 	let listText = "";
 
 	try {
@@ -53,15 +64,49 @@ export async function loadKeptWords(): Promise<KeptWords> {
 
 	const words = new Set<string>();
 
-	for (const line of listText.split("\n")) {
-		const word = line.trim().toLowerCase();
-
-		if (word.length === 0 || word.startsWith("#")) {continue;}
+	for (const word of lowerCasedLines(listText)) {
+		if (word.startsWith("#")) {continue;}
 
 		words.add(word);
 	}
 
-	return { touchesKeptWord: (text) => holdsKeptWord(text, words) };
+	const dictionary = loadDictionaryWords();
+
+	return {
+		touchesKeptWord: (text) => holdsKeptWord(text, words),
+		isKeptWord: (word) => words.has(word.toLowerCase()),
+		isInDictionary: (word) => dictionary.has(word.toLowerCase()),
+	};
+}
+
+/**
+ * The Dictionary's words, read from the word list the package ships and held for the rest of this
+ * pi process, so a pi session reads the file once however many prompts it fixes. A list that
+ * cannot be read is an empty Dictionary: the prompt goes on with nothing in it rather than
+ * stopping on a broken package.
+ */
+function loadDictionaryWords(): ReadonlySet<string> {
+	if (dictionaryWords !== undefined) {return dictionaryWords;}
+
+	let text = "";
+
+	try {
+		text = readFileSync(wordListPath, "utf8");
+	} catch {
+		// An unreadable Dictionary holds no words, so every word is looked up as before.
+	}
+
+	dictionaryWords = new Set(lowerCasedLines(text));
+
+	return dictionaryWords;
+}
+
+/** The non-empty lines of `text`, trimmed and lower-cased: how both word lists are read. */
+function lowerCasedLines(text: string): Array<string> {
+	return text
+		.split("\n")
+		.map((line) => line.trim().toLowerCase())
+		.filter((line) => line.length > 0);
 }
 
 /** Whether `text` holds one of `words` as a whole word, on either side of which no word character sits. */

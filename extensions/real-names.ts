@@ -25,10 +25,19 @@
  * missing or extra letters are tolerated. A real name is compared by its whole path, its file name
  * and its file name without its extension, so a word typed without a path or an extension still
  * finds the file it names.
+ *
+ * An ordinary English word is never compared with real names at all: a suspect word in the
+ * Dictionary, or a Kept word, is skipped before any comparison, so "still" is not offered SKILL.md
+ * and "claude" is never turned into CLAUDE.md, even when the word ends a sentence and carries its
+ * full stop. A word that looks like a path or symbol - holding a dot inside it, a slash or an
+ * underscore, or a capital after its first letter - is still looked up, because such a word is
+ * never in the Dictionary as typed. A misspelt name such as authsesion is in neither the Dictionary
+ * nor the Kept words list, so it still finds src/auth-session.ts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { KnownWords } from "./known-words.ts";
 
 /** One word from the prompt that looks like a path or symbol, with the real names close to it. */
 export type RealNameMatch = { word: string; names: Array<string> };
@@ -137,8 +146,13 @@ const SWIFT_PROPERTY =
  * outside a git working tree has no names to offer, and a source that cannot answer subtracts
  * itself rather than failing the Fixer.
  */
-export async function closeRealNames(pi: ExtensionAPI, cwd: string, text: string): Promise<Array<RealNameMatch>> {
-	const words = suspectWords(text);
+export async function closeRealNames(
+	pi: ExtensionAPI,
+	cwd: string,
+	text: string,
+	knownWords: KnownWords,
+): Promise<Array<RealNameMatch>> {
+	const words = suspectWords(text).filter((word) => !skipsRealNameLookup(word, knownWords));
 
 	if (words.length === 0) {return [];}
 
@@ -471,13 +485,16 @@ function opensPythonClassBody(line: string | undefined): boolean {
 /**
  * The words worth looking up: those made only of name characters, at least four letters or digits
  * long once case and separators are ignored. The edge punctuation of a sentence's word is dropped
- * first; a placeholder or any other token carrying a mark a name never has is left out.
+ * first; a placeholder or any other token carrying a mark a name never has is left out. A dot at
+ * the end of a word is the sentence's full stop (or an ellipsis), not part of the name, so it is
+ * dropped too: "players." and "still." are the ordinary words below the dot, while a dot inside a
+ * word, as in Auth.Session or src/auth-sesion.ts, stays and keeps its path-like shape.
  */
 function suspectWords(text: string): Array<string> {
 	const words: Array<string> = [];
 
 	for (const raw of text.split(/\s+/)) {
-		const word = raw.replace(/^[^\w./-]+/, "").replace(/[^\w./-]+$/, "");
+		const word = raw.replace(/^[^\w./-]+/, "").replace(/[^\w./-]+$/, "").replace(/\.+$/, "");
 
 		if (!/^[A-Za-z0-9_./-]+$/.test(word)) {continue;}
 
@@ -487,6 +504,24 @@ function suspectWords(text: string): Array<string> {
 	}
 
 	return words;
+}
+
+/**
+ * Whether `word` is never looked up among real names: a Kept word always, and a word in the
+ * Dictionary unless it looks like a path or symbol, which the Dictionary never holds as typed.
+ */
+function skipsRealNameLookup(word: string, knownWords: Pick<KnownWords, "isKeptWord" | "isInDictionary">): boolean {
+	if (knownWords.isKeptWord(word)) {return true;}
+
+	if (looksLikePathOrSymbol(word)) {return false;}
+
+	return knownWords.isInDictionary(word);
+}
+
+/** Whether `word` looks like a path or a symbol: a dot inside it, a slash, an underscore, or a
+ * capital after its first letter. */
+function looksLikePathOrSymbol(word: string): boolean {
+	return word.includes(".") || word.includes("/") || word.includes("_") || /[A-Z]/.test(word.slice(1));
 }
 
 /** The forms of `text` the match ignores: case, underscores, hyphens and dots all go. */
