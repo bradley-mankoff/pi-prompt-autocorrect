@@ -233,6 +233,29 @@ const model = (id: string) => ({
 	maxTokens: 4096,
 });
 
+/** One assistant message carrying `content` and ending for `stopReason`, with the usage every test reply reports. */
+const messageWithContent = (
+	requested: Model<Api>,
+	content: AssistantMessage["content"],
+	stopReason: AssistantMessage["stopReason"],
+): AssistantMessage => ({
+	role: "assistant",
+	content,
+	api: requested.api,
+	provider: requested.provider,
+	model: requested.id,
+	usage: {
+		input: 1,
+		output: 1,
+		cacheRead: 0,
+		cacheWrite: 0,
+		totalTokens: 2,
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+	},
+	stopReason,
+	timestamp: Date.now(),
+});
+
 /** One assistant message, carrying either its text or, when `failure` is given, that error. */
 const message = (
 	requested: Model<Api>,
@@ -242,23 +265,11 @@ const message = (
 ): AssistantMessage => {
 	// The error is kept only when the reply is a failure: omitting the key is not the same as
 	// writing it undefined, so it is added after, rather than spread in, the message.
-	const reply: AssistantMessage = {
-		role: "assistant",
-		content: failure === undefined ? [{ type: "text", text }] : [],
-		api: requested.api,
-		provider: requested.provider,
-		model: requested.id,
-		usage: {
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		stopReason: failure === undefined ? "stop" : stopReason,
-		timestamp: Date.now(),
-	};
+	const reply = messageWithContent(
+		requested,
+		failure === undefined ? [{ type: "text", text }] : [],
+		failure === undefined ? "stop" : stopReason,
+	);
 
 	if (failure !== undefined) {reply.errorMessage = failure;}
 
@@ -358,23 +369,7 @@ function toolCallReplyOf(requested: Model<Api>, toolArguments: Record<string, st
 	const stream = createAssistantMessageEventStream();
 	const toolCall = { type: "toolCall" as const, id: "prompterize-test-call", name: TEST_TOOL, arguments: toolArguments };
 
-	const reply: AssistantMessage = {
-		role: "assistant",
-		content: [toolCall],
-		api: requested.api,
-		provider: requested.provider,
-		model: requested.id,
-		usage: {
-			input: 1,
-			output: 1,
-			cacheRead: 0,
-			cacheWrite: 0,
-			totalTokens: 2,
-			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
-		},
-		stopReason: "toolUse",
-		timestamp: Date.now(),
-	};
+	const reply = messageWithContent(requested, [toolCall], "toolUse");
 
 	const send = () => {
 		if (signal?.aborted) {return;}

@@ -50,6 +50,8 @@ type AssistantMessageSlice = { role?: unknown; content?: unknown };
  * shapes pi stores are narrowed here, never by the caller.
  */
 export type SessionBranchEntry = {
+	/** The entry's kind, as pi records it. */
+	type?: string;
 	message?: AssistantMessageSlice;
 };
 
@@ -58,6 +60,9 @@ const WORD_IN_TEXT = /[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*/gu;
 
 /** A character that joins a word: a letter, a digit, an apostrophe, a hyphen or an underscore. */
 const WORD_CHARACTER = /[\p{L}\p{N}'_-]/u;
+
+/** Whether a word holds a letter: a word of digits alone is not a name the agent chose. */
+const HAS_LETTER = /[\p{L}]/u;
 
 /** The Dictionary's words, loaded on first use and then kept for the rest of this pi process. */
 let dictionaryWords: ReadonlySet<string> | undefined;
@@ -174,11 +179,11 @@ function sessionAgentWords(sessionBranch: ReadonlyArray<SessionBranchEntry>, dic
 
 		if (message?.role !== "assistant") {continue;}
 
-		for (const text of assistantTexts(message)) {
-			for (const word of text.match(WORD_IN_TEXT) ?? []) {
+		for (const agentText of assistantTexts(message)) {
+			for (const word of agentText.match(WORD_IN_TEXT) ?? []) {
 				const lowered = word.toLowerCase();
 
-				if (!/[\p{L}]/u.test(lowered) || dictionary.has(lowered)) {continue;}
+				if (!HAS_LETTER.test(lowered) || dictionary.has(lowered)) {continue;}
 
 				words.add(lowered);
 			}
