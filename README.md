@@ -117,6 +117,17 @@ hand: one word per line, and blank lines and lines starting with `#` are ignored
 ignores case. A missing or unreadable list is treated as empty, so a broken file never stops a
 prompt. The package ships no Kept words, so nobody else's names are in your copy.
 
+Words the main agent wrote earlier in the same session count as Kept words too, so a name
+missing from the list is safe once the agent has used it. When the Fixer runs, the extension
+reads the assistant messages on the current session branch - their text and the arguments of
+their tool calls - and keeps every word in them that is not in the Dictionary. Words from your
+own earlier prompts do not count, so a typo you repeat still gets fixed, and neither do words
+that appear only in tool results. An ordinary English word the agent wrote does not count
+either: `form` is in the Dictionary, so a fix of `form` to `from` still reaches the main agent.
+Session words are kept for that session only, are written nowhere, and, like words on the list,
+are skipped by real-name lookup. Nothing more is sent to the Fixer's model: the session words
+are read on this Mac at the moment the Fixer runs, and the undo below is what enforces them.
+
 No Kept words are sent to the Fixer's model. When its reply changes a Kept word anyway, the
 extension takes that one change back after its checks pass: it swaps the change back to the
 typed text in the checked reply, at the place the checks recorded for it, so the reply's other

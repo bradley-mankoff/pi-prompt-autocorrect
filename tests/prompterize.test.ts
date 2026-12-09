@@ -2315,6 +2315,8 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 10_00
 /** What a test sets beyond the workspace: the extension's environment, and work to do while the Fixer runs. */
 type InteractiveOptions = {
 	env?: Record<string, string | undefined>;
+	/** The environment for each prompt, in order, over `env`: the test provider reads its settings per request, so one session can play a different Fixer reply and main reply on each turn. */
+	promptEnvs?: ReadonlyArray<Record<string, string | undefined>>;
 	duringFixer?: (tui: TestTui) => Promise<void> | void;
 };
 
@@ -2368,6 +2370,11 @@ async function runInteractiveSession(
 		await session.bindExtensions({ uiContext: tui.ui, mode: "tui" });
 
 		for (const [index, typed] of typedPrompts.entries()) {
+			for (const [key, value] of Object.entries(options.promptEnvs?.[index] ?? {})) {
+				if (value === undefined) {delete process.env[key];}
+				else {process.env[key] = value;}
+			}
+
 			const prompt = session.prompt(typed);
 
 			if (options.duringFixer !== undefined && index === 0) {
@@ -2596,4 +2603,173 @@ test("an agent reply with no Question round adds no Question round record", asyn
 	});
 	assert.equal(fixerRecords(correctionLog(workspace)).length, 2, "both typed prompts went through the Fixer and were logged");
 	assert.equal(questionRoundRecords(correctionLog(workspace)).length, 0, "no reply held a Question round, so no Question round record was written");
+});
+
+/**
+ * Session agent words: a word the main agent wrote earlier in the same session, that is not in
+ * the Dictionary, counts as a Kept word when the Fixer runs on a later prompt in that session.
+ * Each test runs two prompts in one in-process session: the first prompt's main-agent reply is
+ * the earlier writing, and the second prompt's Fixer reply tries to change the word.
+ */
+
+test("a word the main agent wrote earlier in the same session counts as a Kept word, so the change to it is logged undone", async () => {
+	const workspace = makeWorkspace();
+	await runInteractiveSession(workspace, ["check teh parser", "check zorbix and teh parser"], {
+		promptEnvs: [
+			{
+				PROMPTERIZE_TEST_REPLY: "the zorbix is ready",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
+			},
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+					{ from: "zorbix", to: "orbit" },
+					{ from: "teh", to: "the" },
+				]),
+			},
+		],
+	});
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.at(-1)?.messages.at(-1), "check zorbix and the parser", "the main agent receives zorbix as typed, while teh is still fixed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 2, "both typed prompts went through the Fixer and were logged");
+	assert.deepEqual(
+		records[1].changes,
+		[
+			{ from: "zorbix", to: "orbit", undone: "kept word" },
+			{ from: "teh", to: "the" },
+		],
+		"the zorbix change is logged undone and the teh fix stands",
+	);
+	assert.equal(records[1].fixed, "check zorbix and the parser", "the record's fixed text is what the main agent received");
+});
+
+test("a word that appears only in the Boss's earlier prompts does not count as a Kept word", async () => {
+	const workspace = makeWorkspace();
+	await runInteractiveSession(workspace, ["check bossixword teh parser", "check bossixword and teh parser"], {
+		promptEnvs: [
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
+			},
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+					{ from: "bossixword", to: "orbit" },
+					{ from: "teh", to: "the" },
+				]),
+			},
+		],
+	});
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.at(-1)?.messages.at(-1), "check orbit and the parser", "the fix of the Boss's own word still reaches the main agent");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(
+		records.at(-1)?.changes,
+		[
+			{ from: "bossixword", to: "orbit" },
+			{ from: "teh", to: "the" },
+		],
+		"neither change is logged undone",
+	);
+});
+
+test("a Dictionary word the agent wrote, such as form, does not count as a Kept word", async () => {
+	const workspace = makeWorkspace();
+	await runInteractiveSession(workspace, ["check teh parser", "check form teh parser"], {
+		promptEnvs: [
+			{
+				PROMPTERIZE_TEST_REPLY: "the form is ready",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
+			},
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+					{ from: "form", to: "from" },
+					{ from: "teh", to: "the" },
+				]),
+			},
+		],
+	});
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.at(-1)?.messages.at(-1), "check from the parser", "the fix of form to from still reaches the main agent");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(
+		records.at(-1)?.changes,
+		[
+			{ from: "form", to: "from" },
+			{ from: "teh", to: "the" },
+		],
+		"neither change is logged undone",
+	);
+});
+
+test("a word in the arguments of a tool call the agent made earlier in the session counts as a Kept word", async () => {
+	const workspace = makeWorkspace();
+	await runInteractiveSession(workspace, ["check teh parser", "check argwordtool and teh parser"], {
+		promptEnvs: [
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
+				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: JSON.stringify({ note: "argwordtool" }),
+				PROMPTERIZE_TEST_TOOL_RESULT: "tool result",
+			},
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+					{ from: "argwordtool", to: "orbit" },
+					{ from: "teh", to: "the" },
+				]),
+				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
+			},
+		],
+	});
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.at(-1)?.messages.at(-1), "check argwordtool and the parser", "the main agent receives the tool argument word as typed, while teh is still fixed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(
+		records.at(-1)?.changes,
+		[
+			{ from: "argwordtool", to: "orbit", undone: "kept word" },
+			{ from: "teh", to: "the" },
+		],
+		"the tool argument word's change is logged undone and the teh fix stands",
+	);
+});
+
+test("a word that appears only in a tool result does not count as a Kept word", async () => {
+	const workspace = makeWorkspace();
+	await runInteractiveSession(workspace, ["check teh parser", "check resultwordtool and teh parser"], {
+		promptEnvs: [
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
+				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: JSON.stringify({ note: "hello" }),
+				PROMPTERIZE_TEST_TOOL_RESULT: "the resultwordtool is back",
+			},
+			{
+				PROMPTERIZE_TEST_REPLY: "done",
+				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+					{ from: "resultwordtool", to: "orbit" },
+					{ from: "teh", to: "the" },
+				]),
+				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
+			},
+		],
+	});
+	const main = reached(workspace, "prompterize-test");
+	assert.ok(
+		main[1]?.messages.some((message) => message.includes("resultwordtool")),
+		"the tool result carrying resultwordtool reached the main agent on the first turn, so the word was in the session branch only as a tool result",
+	);
+	assert.equal(main.at(-1)?.messages.at(-1), "check orbit and the parser", "the fix of a word only a tool result returned still reaches the main agent");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(
+		records.at(-1)?.changes,
+		[
+			{ from: "resultwordtool", to: "orbit" },
+			{ from: "teh", to: "the" },
+		],
+		"neither change is logged undone",
+	);
 });
