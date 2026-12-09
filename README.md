@@ -156,7 +156,12 @@ then parses their lines and accepts a word only when it appears exactly as typed
 parts of an assistant message, outside any quotation, inline code span or code fence there -
 an agent quoting you, a log line or an example is repeating your words, not writing its own.
 Words from your own messages, from tool call arguments and from
-tool results do not count, and neither does a differently-cased writing of the word.
+tool results do not count, and neither does a differently-cased writing of the word. Session
+files under a worktrees path do not count either: a build Run session, whose working
+directory sits in a worktree, quotes its Bead and Spec and holds test fixtures with
+intentional typos, so a word written bare there is Run text repeated, not a name used in
+conversation. Only conversational sessions - your panes and the Project Manager panes - count,
+and genuine names still reach the harvest there because project discussion happens there.
 Accepted words are appended under one comment line, `# added <date> by the weekly harvest`, so you
 can see where each word came from.
 

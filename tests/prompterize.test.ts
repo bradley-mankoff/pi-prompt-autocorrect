@@ -12,7 +12,7 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { delimiter, dirname, join } from "node:path";
+import { basename, delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
@@ -2827,8 +2827,14 @@ const daysAgo = (days: number): string => new Date(Date.now() - days * 86_400_00
 
 /** One hand-written session file under a sessions root, holding the messages one test names. A message with `toolCall` set is an assistant tool call carrying the text as its argument. */
 function writeSessionFile(root: string, name: string, messages: Array<{ role: string; text: string; toolCall?: boolean }>): void {
-	const folder = join(root, "seeded-project");
-	mkdirSync(folder, { recursive: true });
+	writeSessionFileAt(root, join("seeded-project", name), messages);
+}
+
+/** One hand-written session file at `relativePath` under a sessions root, for the folder shapes a real pi lays down: a conversational session's folder, a literal worktrees folder, and the encoded folder pi names for a working directory inside a worktree. */
+function writeSessionFileAt(root: string, relativePath: string, messages: Array<{ role: string; text: string; toolCall?: boolean }>): void {
+	const path = join(root, relativePath);
+	mkdirSync(dirname(path), { recursive: true });
+	const name = basename(relativePath);
 
 	const lines = [
 		JSON.stringify({ type: "session", version: 3, id: `seeded-${name}`, timestamp: daysAgo(1), cwd: workspaceDirFor(root) }),
@@ -2848,7 +2854,7 @@ function writeSessionFile(root: string, name: string, messages: Array<{ role: st
 		),
 	];
 
-	writeFileSync(join(folder, name), `${lines.join("\n")}\n`);
+	writeFileSync(path, `${lines.join("\n")}\n`);
 }
 
 /** The folder a seeded session file claims as its working directory; the harvest never reads it. */
@@ -3274,6 +3280,39 @@ test("an assistant message quoting the Boss's typo does not harvest it, and the 
 
 	assert.equal(keptWordsText(workspace).includes("quotedwordx"), false, "a typo an agent only quoted never joins");
 	assert.equal(keptWordsText(workspace).split("\n").includes("barewordx"), true, "the word an agent wrote bare joins");
+});
+
+test("a word an assistant wrote only bare in a session file under a worktrees path never joins, and the same kind of name in a conversational session does", async () => {
+	const workspace = makeWorkspace();
+	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
+	writeCorrectionLog(workspace, [
+		{
+			time: daysAgo(30),
+			changes: [
+				{ from: "literalworktreeword", to: "orbit" },
+				{ from: "flattenedworktreeword", to: "orbit" },
+				{ from: "conversationalword", to: "orbit" },
+			],
+		},
+	]);
+	// A build Run session lives under a worktrees path: it quotes its Bead and Spec and holds
+	// test fixtures, so an assistant writing a candidate bare there is repeating Run text, not
+	// conversing. Pi names a worktree working directory's session folder by flattening its
+	// path, so that folder holds -worktrees- where a literal worktrees folder holds a segment.
+	writeSessionFileAt(root, join("worktrees", "archon", "task", "run.jsonl"), [{ role: "assistant", text: "the literalworktreeword is ready" }]);
+	writeSessionFileAt(root, join("--seeded-project-worktrees-archon-task--", "run.jsonl"), [{ role: "assistant", text: "the flattenedworktreeword is ready" }]);
+	writeSessionFile(root, "bare.jsonl", [{ role: "assistant", text: "the conversationalword is ready" }]);
+
+	await runInteractiveSession(workspace, "fix teh parser", {
+		sessionDir,
+		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
+	});
+	await waitForKeptWord(workspace, "conversationalword");
+	await waitForHarvestTime(workspace, root);
+
+	assert.equal(keptWordsText(workspace).includes("literalworktreeword"), false, "a name written bare only under a literal worktrees path never joins");
+	assert.equal(keptWordsText(workspace).includes("flattenedworktreeword"), false, "a name written bare only in a build Run session folder never joins");
+	assert.equal(keptWordsText(workspace).split("\n").includes("conversationalword"), true, "the same kind of name written bare in a conversational session joins");
 });
 
 test("a word an assistant wrote only inside curly quotes, inline code or a code fence never joins", async () => {
