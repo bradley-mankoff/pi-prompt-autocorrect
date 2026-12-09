@@ -79,13 +79,15 @@ export function keptWordsListPath(): string {
  * list that cannot be read is an empty list: the prompt goes on with nothing kept from the list
  * rather than stopping on a broken file. `sessionBranch` is the current session branch at the
  * moment the Fixer runs; its assistant messages' words that are not in the Dictionary join the
- * list for this run only, and are never written anywhere.
+ * list for this run only, and are never written anywhere. `keptPath` is the list to read,
+ * defaulting to the Kept words list beside the Correction log; a caller that captured the path
+ * earlier passes the path it captured, so where the list lives is settled when it asks.
  */
-export async function loadKnownWords(sessionBranch: ReadonlyArray<SessionBranchEntry> = []): Promise<KnownWords> {
+export async function loadKnownWords(sessionBranch: ReadonlyArray<SessionBranchEntry> = [], keptPath: string = keptWordsListPath()): Promise<KnownWords> {
 	let listText = "";
 
 	try {
-		listText = await readFile(keptWordsListPath(), "utf8");
+		listText = await readFile(keptPath, "utf8");
 	} catch {
 		// A missing or unreadable list keeps nothing, so the words parsed below are empty.
 	}

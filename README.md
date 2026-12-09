@@ -136,6 +136,31 @@ back when its `from` holds a Kept word as a whole word, even inside a multi-word
 `claude bridge`, and a possibly hint is taken back when its word is a Kept word. A run whose every
 change was taken back is logged with outcome `unchanged`.
 
+### Weekly harvest
+
+The Kept words list also grows by itself, about weekly, without being asked. When a pi session
+starts and a week has passed for that pi's sessions root - the parent of its session folder - the
+extension runs the **Weekly harvest** in the background, so it never delays a prompt. Each word
+the Fixer changed joins the Kept words list when an agent wrote it in a reply in any session under
+that root: a typo only you make, such as `jsut`, never joins, because no assistant message wrote
+it. Delete a word's line to remove it, as with any other word on the list.
+
+A harvest candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
+change, is not in the Dictionary, and is not already on the Kept words list. For each candidate the
+harvest searches the root's session files with ripgrep as a fixed whole word, then parses each
+matching line and accepts the word only when it appears in an assistant message - its text, or the
+arguments of its tool calls. Words from your own messages and from tool results do not count.
+Accepted words are appended under one comment line, `# added <date> by the weekly harvest`, so you
+can see where each word came from.
+
+The harvest state is `kept-words-harvest.json` beside the Correction log and the Kept words list.
+It holds the time of the last harvest for each sessions root, so the Boss's pi and the Factory's pi
+each harvest their own sessions root on their own week. A root with no recorded harvest reads the
+whole Correction log, so names from before the harvest existed join on the first run; later
+harvests for that root read only the records since its last harvest. The harvest gives up after
+ten seconds, and on any failure - an unreadable file, a failing search - it ends quietly and
+leaves the last-harvest time unchanged, so the next session start tries again.
+
 ### Skip prefix
 
 Start a typed prompt with `*` to send it without the Fixer and without the Clarity note. The
