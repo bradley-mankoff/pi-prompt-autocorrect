@@ -869,10 +869,10 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
  * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
  * possibly hint when its word is one.
  */
-function markChangeUndoneForKeptWord(change: FixerChange, knownWords: KnownWords): FixerChange {
+function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownWords, "touchesKeptWord">): FixerChange {
 	const text = "from" in change ? change.from : change.word;
 
-	if (!knownWords.touchesKeptWord(text)) {return change;}
+	if (!keptWords.touchesKeptWord(text)) {return change;}
 
 	return { ...change, undone: "kept word" };
 }

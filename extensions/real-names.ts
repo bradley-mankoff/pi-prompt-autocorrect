@@ -30,9 +30,9 @@
  * Dictionary, or a Kept word, is skipped before any comparison, so "still" is not offered SKILL.md
  * and "claude" is never turned into CLAUDE.md, even when the word ends a sentence and carries its
  * full stop. A word that looks like a path or symbol - holding a dot inside it, a slash or an
- * underscore, or a capital after its first letter - is still looked up,
- * because such a word is never in the Dictionary as typed. A misspelt name such as authsesion is
- * in neither the Dictionary nor the Kept words list, so it still finds src/auth-session.ts.
+ * underscore, or a capital after its first letter - is still looked up, because such a word is
+ * never in the Dictionary as typed. A misspelt name such as authsesion is in neither the Dictionary
+ * nor the Kept words list, so it still finds src/auth-session.ts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
@@ -510,7 +510,7 @@ function suspectWords(text: string): Array<string> {
  * Whether `word` is never looked up among real names: a Kept word always, and a word in the
  * Dictionary unless it looks like a path or symbol, which the Dictionary never holds as typed.
  */
-function skipsRealNameLookup(word: string, knownWords: KnownWords): boolean {
+function skipsRealNameLookup(word: string, knownWords: Pick<KnownWords, "isKeptWord" | "isInDictionary">): boolean {
 	if (knownWords.isKeptWord(word)) {return true;}
 
 	if (looksLikePathOrSymbol(word)) {return false;}
@@ -518,7 +518,8 @@ function skipsRealNameLookup(word: string, knownWords: KnownWords): boolean {
 	return knownWords.isInDictionary(word);
 }
 
-/** Whether `word` looks like a path or a symbol: a dot, a slash, an underscore, or a capital after its first letter. */
+/** Whether `word` looks like a path or a symbol: a dot inside it, a slash, an underscore, or a
+ * capital after its first letter. */
 function looksLikePathOrSymbol(word: string): boolean {
 	return word.includes(".") || word.includes("/") || word.includes("_") || /[A-Z]/.test(word.slice(1));
 }

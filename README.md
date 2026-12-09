@@ -64,8 +64,8 @@ sindresorhus's `word-list`, loaded once per pi process and checked ignoring case
 Kept word (see Kept words below). So `still` is not offered `SKILL.md`, `settings` is not offered
 `settings.json`, and `claude` is never turned into `CLAUDE.md`. A misspelt name such as
 `authsesion` is in neither the Dictionary nor the Kept words list, so it still finds
-`src/auth-session.ts`. A word that looks like a path or symbol - holding a dot, a slash or an
-underscore, or a capital after its first letter - is still looked up, because such a word is
+`src/auth-session.ts`. A word that looks like a path or symbol - holding a dot inside it, a slash
+or an underscore, or a capital after its first letter - is still looked up, because such a word is
 never in the Dictionary as typed.
 
 Only those close matches go to the Fixer's model, each beside the word it is close to: never the

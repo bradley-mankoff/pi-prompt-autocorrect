@@ -21,7 +21,8 @@ import { homedir } from "node:os";
 import { join } from "node:path";
 import wordListPath from "word-list";
 
-/** The known words one Fixer run answers with: the Kept words, and whether a word is in the Dictionary. */
+/** The known words one Fixer run answers with: the Kept words, and whether a word is in the
+ * Dictionary. */
 export type KnownWords = {
 	/**
 	 * Whether `text` holds a Kept word as a whole word, ignoring case: a typo fix whose `from`
@@ -63,10 +64,8 @@ export async function loadKnownWords(): Promise<KnownWords> {
 
 	const words = new Set<string>();
 
-	for (const line of listText.split("\n")) {
-		const word = line.trim().toLowerCase();
-
-		if (word.length === 0 || word.startsWith("#")) {continue;}
+	for (const word of lowerCasedLines(listText)) {
+		if (word.startsWith("#")) {continue;}
 
 		words.add(word);
 	}
@@ -97,14 +96,17 @@ function loadDictionaryWords(): ReadonlySet<string> {
 		// An unreadable Dictionary holds no words, so every word is looked up as before.
 	}
 
-	dictionaryWords = new Set(
-		text
-			.split("\n")
-			.map((word) => word.trim().toLowerCase())
-			.filter((word) => word.length > 0),
-	);
+	dictionaryWords = new Set(lowerCasedLines(text));
 
 	return dictionaryWords;
+}
+
+/** The non-empty lines of `text`, trimmed and lower-cased: how both word lists are read. */
+function lowerCasedLines(text: string): Array<string> {
+	return text
+		.split("\n")
+		.map((line) => line.trim().toLowerCase())
+		.filter((line) => line.length > 0);
 }
 
 /** Whether `text` holds one of `words` as a whole word, on either side of which no word character sits. */
