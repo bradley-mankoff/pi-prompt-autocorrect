@@ -32,6 +32,12 @@
  * The prompt then goes on as typed and the Correction log records the run as cancelled with the
  * time waited. The status is cleared however the call ends.
  *
+ * When a pi session starts, the Weekly harvest may run in the background (see
+ * `./weekly-harvest.ts`): it is launched here without awaiting it, with this pi's sessions root
+ * and the Kept words list's path captured now, so it never delays a prompt and a failed harvest
+ * costs nothing. A pi with no session folder to read -- an in-memory session -- has no sessions
+ * root, so no harvest runs for it.
+ *
  * The seam is the real pi session (see tests/prompterize.test.ts): this file wires pi's
  * `input`, `before_agent_start` and `agent_end` events to the Fixer, the Clarity note and the
  * Correction log, and the Fixer speaks to its model through `ctx.modelRegistry.streamSimple()`,
@@ -47,6 +53,7 @@ import { closeRealNames } from './real-names.ts';
 import type { RealNameMatch } from './real-names.ts';
 import { keptWordsListPath, loadKnownWords } from './known-words.ts';
 import type { KnownWords } from './known-words.ts';
+import { runWeeklyHarvest } from './weekly-harvest.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -1134,6 +1141,20 @@ export default function prompterize(pi: ExtensionAPI): void {
 	 * a prompt from RPC or another extension leaves it waiting.
 	 */
 	let unansweredRound: PendingQuestionRound | null = null;
+
+	pi.on("session_start", (_event, ctx) => {
+		const sessionDir = ctx.sessionManager.getSessionDir();
+
+		if (!sessionDir) {return;}
+
+		const sessionsRoot = dirname(sessionDir);
+
+		if (sessionsRoot === sessionDir) {return;}
+
+		// Launched, not awaited: the harvest runs in the background and never delays a prompt,
+		// and both paths are captured now, before the background work reads anything.
+		void runWeeklyHarvest(pi, sessionsRoot, keptWordsListPath());
+	});
 
 	pi.on("before_agent_start", (event) => {
 		const waiting = nextClarityRun;
