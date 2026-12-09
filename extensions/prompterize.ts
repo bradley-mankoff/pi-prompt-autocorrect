@@ -14,8 +14,8 @@
  * goes on.
  *
  * Text the Boss wrote or chose on purpose is never the Fixer's to change: each code fence, inline
- * code span, blockquote line, URL and @ reference is swapped for a random placeholder before the
- * model call, and put back byte for byte after it. A reply that mishandles a placeholder is
+ * code span, blockquote line, URL, @ reference and quotation is swapped for a random placeholder
+ * before the model call, and put back byte for byte after it. A reply that mishandles a placeholder is
  * rejected by a plain string comparison, and the prompt goes on as typed with the run logged as
  * an error. The reply's text must also match its own changes list: the prompt with each listed
  * fix applied once, in order, and each possibly hint added after its word. Anything else, even an
@@ -412,6 +412,12 @@ const PLACEHOLDER_PATTERN = new RegExp(`${PLACEHOLDER_OPEN}[0-9a-f]+:\\d+${PLACE
 type SpanClaims = {
 	/** Take `[start, stop)` as one span, unless a span claimed earlier already holds part of it. */
 	take(start: number, stop: number): boolean;
+	/**
+	 * Take `[start, stop)` whole, dropping every span claimed earlier that sits wholly inside it,
+	 * so those spans become part of this one. Refused, taking nothing, when a claimed span reaches
+	 * past either end of `[start, stop)`, because that span also holds text outside it.
+	 */
+	takeContaining(start: number, stop: number): boolean;
 	/** Whether the character at `index` sits inside a claimed span. */
 	holds(index: number): boolean;
 	/** Every claimed span, in the order it was taken. */
@@ -423,17 +429,41 @@ function spanClaims(length: number): SpanClaims {
 	const covered = new Uint8Array(length);
 	const ranges: Array<Range> = [];
 
+	/** Mark `[start, stop)` covered and record it as one claimed span. */
+	const claimRange = (start: number, stop: number): boolean => {
+		if (stop <= start) {return false;}
+
+		for (let i = start; i < stop; i += 1) {covered[i] = 1;}
+
+		ranges.push({ start, stop });
+
+		return true;
+	};
+
 	return {
 		take(start, stop) {
 			if (stop <= start) {return false;}
 
 			for (let i = start; i < stop; i += 1) {if (covered[i] === 1) {return false;}}
 
-			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
+			return claimRange(start, stop);
+		},
+		takeContaining(start, stop) {
+			if (stop <= start) {return false;}
 
-			ranges.push({ start, stop });
+			for (const range of ranges) {
+				const overlaps = range.start < stop && start < range.stop;
 
-			return true;
+				if (overlaps && (range.start < start || range.stop > stop)) {return false;}
+			}
+
+			for (let index = ranges.length - 1; index >= 0; index -= 1) {
+				const range = ranges[index];
+
+				if (range !== undefined && range.start >= start && range.stop <= stop) {ranges.splice(index, 1);}
+			}
+
+			return claimRange(start, stop);
 		},
 		holds: (index) => covered[index] === 1,
 		ranges,
@@ -472,6 +502,7 @@ function protectSpans(prompt: string): ProtectedPrompt {
 	claimInlineCode(prompt, claims);
 	claimUrls(prompt, claims);
 	claimAtReferences(prompt, claims);
+	claimQuotations(prompt, claims);
 	const ranges = [...claims.ranges].sort((left, right) => left.start - right.start);
 	const spans: Array<ProtectedSpan> = [];
 	let text = "";
@@ -560,9 +591,13 @@ function claimInlineCode(text: string, claims: SpanClaims): void {
 	}
 }
 
-/** Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket outside. */
+/**
+ * Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket
+ * outside. A curly quote mark ends a URL just as a straight one does, so a URL at the end of a
+ * curly quotation cannot swallow that quotation's closing mark.
+ */
 function claimUrls(text: string, claims: SpanClaims): void {
-	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`“”]+/g)) {
 		const start = match.index;
 		let stop = start + match[0].length;
 
@@ -593,6 +628,41 @@ function claimAtReferences(text: string, claims: SpanClaims): void {
 		if (start > 0 && /[\w.+-]/.test(text[start - 1])) {continue;}
 
 		claims.take(start, start + match[0].length);
+	}
+}
+
+/**
+ * Claim each quotation whole: text from a straight `"` or a curly “ opening double quote to
+ * the next matching closing quote (`"` or `”`) on the same line, quote marks included. An
+ * unpaired quote mark protects nothing, and a quote mark a span claimed earlier already holds --
+ * inside a code span, say -- neither starts nor ends a quotation here, because quotations are
+ * claimed last. A quotation takes the spans claimed earlier inside it (a URL, an `@` reference
+ * or a code span the Boss quoted) into itself, so the whole quotation is protected; when an
+ * earlier span reaches past the closing quote, the quotation claims nothing. Either way the
+ * closing quote is never read again as an opening quote, so it cannot pair with the next
+ * quotation's opening quote and lock away the text between them.
+ */
+function claimQuotations(text: string, claims: SpanClaims): void {
+	for (let i = 0; i < text.length; i += 1) {
+		if (claims.holds(i)) {continue;}
+
+		const closingQuote = text[i] === '"' ? '"' : text[i] === "“" ? "”" : undefined;
+
+		if (closingQuote === undefined) {continue;}
+
+		let stop = i + 1;
+
+		while (stop < text.length && text[stop] !== "\n") {
+			if (text[stop] === closingQuote && !claims.holds(stop)) {break;}
+
+			stop += 1;
+		}
+
+		// No matching closing quote on this line, so this quote mark pairs with nothing.
+		if (stop >= text.length || text[stop] !== closingQuote) {continue;}
+
+		claims.takeContaining(i, stop + 1);
+		i = stop;
 	}
 }
 
