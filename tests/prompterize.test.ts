@@ -806,6 +806,8 @@ const typedWithProtectedSpans = [
 	"",
 	"> teh quoted complaint, kept as it was",
 	"",
+	'She quoted "tehConfig" back.',
+	"",
 	"Read https://example.com/docs/teh-config and @src/teh-config.ts first.",
 ].join("\n");
 
@@ -821,6 +823,8 @@ const fixedWithProtectedSpans = [
 	"",
 	"> teh quoted complaint, kept as it was",
 	"",
+	'She quoted "tehConfig" back.',
+	"",
 	"Read https://example.com/docs/teh-config and @src/teh-config.ts first.",
 ].join("\n");
 
@@ -830,7 +834,7 @@ const protectedSpanFixes = JSON.stringify([
 	{ from: "teh", to: "the" },
 ]);
 
-test("code fences, inline code, blockquote lines, URLs and @ references reach the main model byte for byte, while typos around them are fixed", () => {
+test("code fences, inline code, blockquote lines, URLs, @ references and quotations reach the main model byte for byte, while typos around them are fixed", () => {
 	const workspace = makeWorkspace();
 
 	const run = runPi(workspace, typedWithProtectedSpans, {
@@ -841,6 +845,89 @@ test("code fences, inline code, blockquote lines, URLs and @ references reach th
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
 	assert.equal(main[0].messages.at(-1), fixedWithProtectedSpans);
+});
+
+test("text between straight double quotes reaches the Fixer's model as a placeholder and the main model byte for byte, while a typo outside the quotation is fixed", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas fix "tehConfig" and teh build';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('"tehConfig"'), false, "the Fixer's model did not see the quotation");
+	assert.equal(placeholdersIn(request).length, 1, "the quotation became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please fix "tehConfig" and the build');
+});
+
+test("text between curly double quotes reaches the Fixer's model as a placeholder and the main model byte for byte, while a typo outside the quotation is fixed", () => {
+	const workspace = makeWorkspace();
+	const typed = "pleas fix “tehConfig” and teh build";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes("“tehConfig”"), false, "the Fixer's model did not see the quotation");
+	assert.equal(placeholdersIn(request).length, 1, "the quotation became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), "Please fix “tehConfig” and the build");
+});
+
+test("an unpaired quote mark protects nothing, so the Fixer's model sees the text and its fix lands", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas fix teh "unclosed tehConfig';
+
+	const fixes = JSON.stringify([
+		{ from: "pleas", to: "Please" },
+		{ from: "teh", to: "the" },
+		{ from: "tehConfig", to: "theConfig" },
+	]);
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: fixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('"unclosed tehConfig'), true, "the Fixer's model saw the text after the unpaired quote");
+	assert.equal(placeholdersIn(request).length, 0, "the unpaired quote made no placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please fix the "unclosed theConfig');
+});
+
+test("a quote mark inside a code span stays part of the code span", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas read `say "tehConfig" aloud` and fix teh build';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('say "tehConfig" aloud'), false, "the Fixer's model did not see the code span");
+	assert.equal(placeholdersIn(request).length, 1, "the code span became one placeholder, not a quotation inside it");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please read `say "tehConfig" aloud` and fix the build');
 });
 
 test("a fixed prompt appends one Fixer record to the Correction log under XDG_DATA_HOME", () => {
@@ -1237,6 +1324,7 @@ test("the Fixer's model sees a placeholder in place of each protected span and n
 		"`tehConfig`",
 		["```ts", "const teh = 1;", "```"].join("\n"),
 		"> teh quoted complaint, kept as it was",
+		'"tehConfig"',
 		"https://example.com/docs/teh-config",
 		"@src/teh-config.ts",
 	];
@@ -1285,6 +1373,24 @@ for (const { mutation, verb } of placeholderMishandlings) {
 		assert.match(records[0].error ?? "", /placeholder/i, "the record says a placeholder was mishandled");
 	});
 }
+
+test("a Fixer reply that changes a quotation's placeholder is rejected, so the prompt goes on as typed and the Correction log records error", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas fix "tehConfig" now';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION: "change",
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), typed, "the main model received the prompt exactly as typed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the rejected run was logged");
+	assert.equal(records[0].outcome, "error", "a rejected reply is an error outcome");
+	assert.match(records[0].error ?? "", /placeholder/i, "the record says a placeholder was mishandled");
+});
 
 /**
  * The pi-quote-clipboard cases, replayed from the Correction log as the Bead records them. Each

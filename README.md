@@ -79,7 +79,8 @@ each span back afterwards, byte for byte:
 - inline code, between a run of backticks and a closing run of the same length;
 - a blockquote line, one that starts with `>`;
 - an `http://` or `https://` URL;
-- an `@` reference, such as `@src/parser.ts`.
+- an `@` reference, such as `@src/parser.ts`;
+- a quotation, text between straight or curly double quotes on one line.
 
 The Fixer's model is told to keep every placeholder exactly as it is. The extension then checks
 the reply by plain string comparison, not with a model: each placeholder must appear exactly once,

@@ -14,8 +14,8 @@
  * goes on.
  *
  * Text the Boss wrote or chose on purpose is never the Fixer's to change: each code fence, inline
- * code span, blockquote line, URL and @ reference is swapped for a random placeholder before the
- * model call, and put back byte for byte after it. A reply that mishandles a placeholder is
+ * code span, blockquote line, URL, @ reference and quotation is swapped for a random placeholder
+ * before the model call, and put back byte for byte after it. A reply that mishandles a placeholder is
  * rejected by a plain string comparison, and the prompt goes on as typed with the run logged as
  * an error. The reply's text must also match its own changes list: the prompt with each listed
  * fix applied once, in order, and each possibly hint added after its word. Anything else, even an
@@ -472,6 +472,7 @@ function protectSpans(prompt: string): ProtectedPrompt {
 	claimInlineCode(prompt, claims);
 	claimUrls(prompt, claims);
 	claimAtReferences(prompt, claims);
+	claimQuotations(prompt, claims);
 	const ranges = [...claims.ranges].sort((left, right) => left.start - right.start);
 	const spans: Array<ProtectedSpan> = [];
 	let text = "";
@@ -593,6 +594,31 @@ function claimAtReferences(text: string, claims: SpanClaims): void {
 		if (start > 0 && /[\w.+-]/.test(text[start - 1])) {continue;}
 
 		claims.take(start, start + match[0].length);
+	}
+}
+
+/**
+ * Claim each quotation whole: text from a straight `"` or a curly “ opening double quote to
+ * the next matching closing quote (`"` or `”`) on the same line, quote marks included. An
+ * unpaired quote mark protects nothing, and a quote mark a span claimed earlier already holds --
+ * inside a code span, say -- starts nothing here, because quotations are claimed last.
+ */
+function claimQuotations(text: string, claims: SpanClaims): void {
+	for (let i = 0; i < text.length; i += 1) {
+		if (claims.holds(i)) {continue;}
+
+		const closing = text[i] === '"' ? '"' : text[i] === "“" ? "”" : undefined;
+
+		if (closing === undefined) {continue;}
+
+		let stop = i + 1;
+
+		while (stop < text.length && text[stop] !== "\n" && text[stop] !== closing) {stop += 1;}
+
+		// No matching closing quote on this line, so this quote mark pairs with nothing.
+		if (stop >= text.length || text[stop] !== closing) {continue;}
+
+		if (claims.take(i, stop + 1)) {i = stop;}
 	}
 }
 
