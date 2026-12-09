@@ -2030,6 +2030,16 @@ test("an ordinary English word in the Dictionary is not looked up among real nam
 	);
 });
 
+test("an ordinary English word at the end of a sentence is not looked up among real names", () => {
+	const workspace = makeWorkspace({ files: ["SKILL.md", "players.py"] });
+	const system = fixerSystemFor(workspace, "update the players. is it still.");
+
+	assert.deepEqual(namesBeside(system, "players"), [], "players at the end of a sentence is in the Dictionary, so no real name is looked up for it");
+	assert.equal(system.includes("players.py"), false, "players.py is close to players, so it reached the Fixer's model only through that lookup");
+	assert.deepEqual(namesBeside(system, "still"), [], "still at the end of a sentence is in the Dictionary, so no real name is looked up for it");
+	assert.equal(system.includes("SKILL.md"), false, "SKILL.md is close to still, so it reached the Fixer's model only through that lookup");
+});
+
 test("a Kept word is never looked up among real names", () => {
 	const workspace = makeWorkspace({ files: ["CLAUDE.md"] });
 	writeKeptWords(workspace, "claude\n");

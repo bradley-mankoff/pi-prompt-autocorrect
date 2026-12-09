@@ -28,8 +28,9 @@
  *
  * An ordinary English word is never compared with real names at all: a suspect word in the
  * Dictionary, or a Kept word, is skipped before any comparison, so "still" is not offered SKILL.md
- * and "claude" is never turned into CLAUDE.md. A word that looks like a path or symbol - holding
- * a dot, a slash or an underscore, or a capital after its first letter - is still looked up,
+ * and "claude" is never turned into CLAUDE.md, even when the word ends a sentence and carries its
+ * full stop. A word that looks like a path or symbol - holding a dot inside it, a slash or an
+ * underscore, or a capital after its first letter - is still looked up,
  * because such a word is never in the Dictionary as typed. A misspelt name such as authsesion is
  * in neither the Dictionary nor the Kept words list, so it still finds src/auth-session.ts.
  */
@@ -484,13 +485,16 @@ function opensPythonClassBody(line: string | undefined): boolean {
 /**
  * The words worth looking up: those made only of name characters, at least four letters or digits
  * long once case and separators are ignored. The edge punctuation of a sentence's word is dropped
- * first; a placeholder or any other token carrying a mark a name never has is left out.
+ * first; a placeholder or any other token carrying a mark a name never has is left out. A dot at
+ * the end of a word is the sentence's full stop (or an ellipsis), not part of the name, so it is
+ * dropped too: "players." and "still." are the ordinary words below the dot, while a dot inside a
+ * word, as in Auth.Session or src/auth-sesion.ts, stays and keeps its path-like shape.
  */
 function suspectWords(text: string): Array<string> {
 	const words: Array<string> = [];
 
 	for (const raw of text.split(/\s+/)) {
-		const word = raw.replace(/^[^\w./-]+/, "").replace(/[^\w./-]+$/, "");
+		const word = raw.replace(/^[^\w./-]+/, "").replace(/[^\w./-]+$/, "").replace(/\.+$/, "");
 
 		if (!/^[A-Za-z0-9_./-]+$/.test(word)) {continue;}
 
