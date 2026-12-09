@@ -919,6 +919,33 @@ test("a Kept word is never changed by the Fixer, while the prompt's other fixes 
 	], "the herdr change is kept in the record and marked undone");
 });
 
+test("undoing a Kept word change leaves a later fix on the occurrence the Fixer changed", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+
+	const run = runPi(workspace, "form herdr form", {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: "form header from",
+			changes: [
+				{ from: "herdr", to: "header" },
+				{ from: "form", to: "from" },
+			],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), "form herdr from", "undoing herdr does not move the form fix onto the first form");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].fixed, "form herdr from", "the record's fixed text is what the main model received");
+	assert.deepEqual(records[0].changes, [
+		{ from: "herdr", to: "header", undone: "kept word" },
+		{ from: "form", to: "from" },
+	], "the herdr change is marked undone and the form fix stands at its own place");
+});
+
 test("Kept word matching ignores case and ignores blank lines and # comment lines in the list", () => {
 	const workspace = makeWorkspace();
 	writeKeptWords(workspace, "\n# words the Fixer never changes\n   \nHERDR\n");
