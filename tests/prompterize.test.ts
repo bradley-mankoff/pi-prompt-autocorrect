@@ -2017,6 +2017,47 @@ test("a repo with no declarations still offers git's tracked paths", () => {
 	);
 });
 
+test("an ordinary English word in the Dictionary is not looked up among real names, while a misspelt name still is", () => {
+	const workspace = makeWorkspace({ files: ["SKILL.md", "src/auth-session.ts"] });
+	const system = fixerSystemFor(workspace, "Still check authsesion please");
+
+	assert.deepEqual(namesBeside(system, "Still"), [], "Still is in the Dictionary, so no real name is looked up for it");
+	assert.equal(system.includes("SKILL.md"), false, "SKILL.md is close to still, so it reached the Fixer's model only through that lookup");
+	assert.equal(
+		linesBeside(system, "authsesion", "src/auth-session.ts").length,
+		1,
+		"authsesion is no Dictionary word, so src/auth-session.ts is still offered for it",
+	);
+});
+
+test("a Kept word is never looked up among real names", () => {
+	const workspace = makeWorkspace({ files: ["CLAUDE.md"] });
+	writeKeptWords(workspace, "claude\n");
+	const system = fixerSystemFor(workspace, "when is claude usage back");
+
+	assert.deepEqual(namesBeside(system, "claude"), [], "claude is a Kept word, so no real name is looked up for it");
+	assert.equal(system.includes("CLAUDE.md"), false, "CLAUDE.md is the real name claude would have been looked up against");
+});
+
+test("a word that looks like a path or symbol is still looked up among real names", () => {
+	const workspace = makeWorkspace({ files: ["SKILL.md", "src/auth-session.ts"] });
+	const system = fixerSystemFor(workspace, "check sTill Auth.Session auth_sesion and src/auth-sesion.ts please");
+
+	// sTill carries a capital after its first letter, Auth.Session a dot and capitals, auth_sesion an
+	// underscore and a missing s, and src/auth-sesion.ts slashes, dots and a missing s: none of them is
+	// looked up as the plain Dictionary word still or as a whole Dictionary word at all.
+	const symbolLikeWords: Array<[string, string]> = [
+		["sTill", "SKILL.md"],
+		["Auth.Session", "src/auth-session.ts"],
+		["auth_sesion", "src/auth-session.ts"],
+		["src/auth-sesion.ts", "src/auth-session.ts"],
+	];
+
+	for (const [word, name] of symbolLikeWords) {
+		assert.equal(linesBeside(system, word, name).length, 1, `the Fixer's model saw ${name} beside the symbol-like word ${word}`);
+	}
+});
+
 test("a harvest that cannot run falls back to git's tracked paths, and the fixed prompt still reaches the main model", () => {
 	const workspace = makeWorkspace({
 		files: ["src/auth-session.ts"],

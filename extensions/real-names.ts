@@ -25,10 +25,18 @@
  * missing or extra letters are tolerated. A real name is compared by its whole path, its file name
  * and its file name without its extension, so a word typed without a path or an extension still
  * finds the file it names.
+ *
+ * An ordinary English word is never compared with real names at all: a suspect word in the
+ * Dictionary, or a Kept word, is skipped before any comparison, so "still" is not offered SKILL.md
+ * and "claude" is never turned into CLAUDE.md. A word that looks like a path or symbol - holding
+ * a dot, a slash or an underscore, or a capital after its first letter - is still looked up,
+ * because such a word is never in the Dictionary as typed. A misspelt name such as authsesion is
+ * in neither the Dictionary nor the Kept words list, so it still finds src/auth-session.ts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import type { KnownWords } from "./known-words.ts";
 
 /** One word from the prompt that looks like a path or symbol, with the real names close to it. */
 export type RealNameMatch = { word: string; names: Array<string> };
@@ -137,8 +145,13 @@ const SWIFT_PROPERTY =
  * outside a git working tree has no names to offer, and a source that cannot answer subtracts
  * itself rather than failing the Fixer.
  */
-export async function closeRealNames(pi: ExtensionAPI, cwd: string, text: string): Promise<Array<RealNameMatch>> {
-	const words = suspectWords(text);
+export async function closeRealNames(
+	pi: ExtensionAPI,
+	cwd: string,
+	text: string,
+	knownWords: KnownWords,
+): Promise<Array<RealNameMatch>> {
+	const words = suspectWords(text).filter((word) => !skipsRealNameLookup(word, knownWords));
 
 	if (words.length === 0) {return [];}
 
@@ -487,6 +500,23 @@ function suspectWords(text: string): Array<string> {
 	}
 
 	return words;
+}
+
+/**
+ * Whether `word` is never looked up among real names: a Kept word always, and a word in the
+ * Dictionary unless it looks like a path or symbol, which the Dictionary never holds as typed.
+ */
+function skipsRealNameLookup(word: string, knownWords: KnownWords): boolean {
+	if (knownWords.isKeptWord(word)) {return true;}
+
+	if (looksLikePathOrSymbol(word)) {return false;}
+
+	return knownWords.isInDictionary(word);
+}
+
+/** Whether `word` looks like a path or a symbol: a dot, a slash, an underscore, or a capital after its first letter. */
+function looksLikePathOrSymbol(word: string): boolean {
+	return word.includes(".") || word.includes("/") || word.includes("_") || /[A-Z]/.test(word.slice(1));
 }
 
 /** The forms of `text` the match ignores: case, underscores, hyphens and dots all go. */

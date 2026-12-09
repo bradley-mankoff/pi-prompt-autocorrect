@@ -44,8 +44,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import { closeRealNames } from './real-names.ts';
 import type { RealNameMatch } from './real-names.ts';
-import { keptWordsListPath, loadKeptWords } from './known-words.ts';
-import type { KeptWords } from './known-words.ts';
+import { keptWordsListPath, loadKnownWords } from './known-words.ts';
+import type { KnownWords } from './known-words.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -869,10 +869,10 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
  * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
  * possibly hint when its word is one.
  */
-function markChangeUndoneForKeptWord(change: FixerChange, keptWords: KeptWords): FixerChange {
+function markChangeUndoneForKeptWord(change: FixerChange, knownWords: KnownWords): FixerChange {
 	const text = "from" in change ? change.from : change.word;
 
-	if (!keptWords.touchesKeptWord(text)) {return change;}
+	if (!knownWords.touchesKeptWord(text)) {return change;}
 
 	return { ...change, undone: "kept word" };
 }
@@ -954,7 +954,8 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		if (!model) {throw new Error(`the Fixer's model ${settings.model} is not available`);}
 
 		const protectedPrompt = protectSpans(prompt);
-		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text);
+		const knownWords = await loadKnownWords();
+		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text, knownWords);
 
 		const context: Context = {
 			systemPrompt: [INSTRUCTIONS, realNameSection(realNames)].filter((section) => section.length > 0).join("\n\n"),
@@ -986,11 +987,9 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		// The guard has passed, so undo each change that touches a Kept word on the checked
 		// text itself: swap each undone change back at the place the guard recorded for it,
 		// so a standing change keeps the occurrence the guard checked.
-		const keptWords = await loadKeptWords();
-
 		const changes = parsed.changes
 			.map((change) => restoreChange(change, protectedPrompt.spans))
-			.map((change) => markChangeUndoneForKeptWord(change, keptWords));
+			.map((change) => markChangeUndoneForKeptWord(change, knownWords));
 
 		const fixed = restoreSpans(swapUndoneChangesBack(parsed.text, placements, changes), protectedPrompt.spans);
 
