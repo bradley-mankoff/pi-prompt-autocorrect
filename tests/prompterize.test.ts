@@ -363,7 +363,10 @@ type FixerRecord = {
 	outcome: string;
 	original: string;
 	fixed: string;
-	changes: Array<{ from: string; to: string } | { word: string; possibly: Array<string> }>;
+	changes: Array<
+		| { from: string; to: string; undone?: string }
+		| { word: string; possibly: Array<string>; undone?: string }
+	>;
 	error?: string;
 };
 
@@ -384,6 +387,26 @@ type CorrectionRecord = FixerRecord | QuestionRoundRecord;
 
 /** Where a test's Correction log lives: under the data folder piEnv hands pi as XDG_DATA_HOME. */
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "corrections.jsonl");
+
+/** Where the Kept words list lives beside the Correction log, under XDG_DATA_HOME. */
+const keptWordsList = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words.txt");
+
+/** Write a Kept words list beside the Correction log, as the Boss would by hand. */
+function writeKeptWords(workspace: Workspace, text: string): void {
+	mkdirSync(dirname(keptWordsList(workspace)), { recursive: true });
+	writeFileSync(keptWordsList(workspace), text);
+}
+
+/** The `undone` field one change in a Fixer record carries, checked as a string when it is there. */
+function undoneFieldOf(item: { undone?: unknown }, line: string): string | undefined {
+	const undone: unknown = "undone" in item ? item.undone : undefined;
+
+	if (undone !== undefined && typeof undone !== "string") {
+		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+	}
+
+	return undone;
+}
 
 /** One Fixer record of the Correction log, parsed and checked field by field. */
 function fixerRecordFromJson(line: string): FixerRecord {
@@ -432,7 +455,9 @@ function fixerRecordFromJson(line: string): FixerRecord {
 		}
 
 		if ("from" in item && "to" in item && typeof item.from === "string" && typeof item.to === "string") {
-			changes.push({ from: item.from, to: item.to });
+			const undone = undoneFieldOf(item, line);
+
+			changes.push(undone === undefined ? { from: item.from, to: item.to } : { from: item.from, to: item.to, undone });
 
 			continue;
 		}
@@ -448,7 +473,9 @@ function fixerRecordFromJson(line: string): FixerRecord {
 				possibly.push(candidate);
 			}
 
-			changes.push({ word: item.word, possibly });
+			const undone = undoneFieldOf(item, line);
+
+			changes.push(undone === undefined ? { word: item.word, possibly } : { word: item.word, possibly, undone });
 
 			continue;
 		}
@@ -868,6 +895,232 @@ test("a prompt the Fixer left as it was is logged with outcome unchanged", () =>
 	assert.equal(records.length, 1);
 	assert.equal(records[0].outcome, "unchanged");
 	assert.equal(records[0].fixed, typed, "the text the main model received is the text as typed");
+});
+
+test("a Kept word is never changed by the Fixer, while the prompt's other fixes still reach the main model", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+
+	const run = runPi(workspace, "check herdr and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "herdr", to: "header" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), "check herdr and the parser", "the main model receives herdr as typed and teh fixed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "fixed", "the standing teh fix is a fixed run");
+	assert.equal(records[0].fixed, "check herdr and the parser", "the record's fixed text is what the main model received");
+	assert.deepEqual(records[0].changes, [
+		{ from: "herdr", to: "header", undone: "kept word" },
+		{ from: "teh", to: "the" },
+	], "the herdr change is kept in the record and marked undone");
+});
+
+test("undoing a Kept word change leaves a later fix on the occurrence the Fixer changed", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+
+	const run = runPi(workspace, "form herdr form", {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: "form header from",
+			changes: [
+				{ from: "herdr", to: "header" },
+				{ from: "form", to: "from" },
+			],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), "form herdr from", "undoing herdr does not move the form fix onto the first form");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].fixed, "form herdr from", "the record's fixed text is what the main model received");
+	assert.deepEqual(records[0].changes, [
+		{ from: "herdr", to: "header", undone: "kept word" },
+		{ from: "form", to: "from" },
+	], "the herdr change is marked undone and the form fix stands at its own place");
+});
+
+test("Kept word matching ignores case and ignores blank lines and # comment lines in the list", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "\n# words the Fixer never changes\n   \nHERDR\n");
+
+	const run = runPi(workspace, "check herdr and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "herdr", to: "header" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "check herdr and the parser", "HERDR in the list keeps a typed herdr");
+});
+
+test("a word named only in a # comment line of the Kept words list is not kept", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "# bau\n");
+
+	const run = runPi(workspace, "bau and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "bau", to: "bad" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "bad and the parser", "a commented word does not stop the Fixer");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(records[0].changes, [
+		{ from: "bau", to: "bad" },
+		{ from: "teh", to: "the" },
+	], "no change is marked undone");
+});
+
+test("a Kept word inside a multi-word from undoes that whole change", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "claude\n");
+
+	const run = runPi(workspace, "claude bridge and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "claude bridge", to: "the bridge" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "claude bridge and the parser", "the multi-word change holding claude is undone, teh still fixed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(records[0].changes, [
+		{ from: "claude bridge", to: "the bridge", undone: "kept word" },
+		{ from: "teh", to: "the" },
+	], "the multi-word change is marked undone");
+});
+
+test("a possibly hint on a Kept word is undone the same way", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+	const typed = "check herdr teh parser";
+	const hinted = "check herdr (possibly header) the parser";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: hinted,
+			changes: [
+				{ word: "herdr", possibly: ["header"] },
+				{ from: "teh", to: "the" },
+			],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "check herdr the parser", "no possibly hint follows the Kept word");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.deepEqual(records[0].changes, [
+		{ word: "herdr", possibly: ["header"], undone: "kept word" },
+		{ from: "teh", to: "the" },
+	], "the possibly hint is marked undone");
+});
+
+test("a run whose every change was undone is logged with outcome unchanged", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+	const typed = "check herdr now";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "herdr", to: "header" }]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), typed, "the main model receives the prompt as typed");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records[0].outcome, "unchanged", "every change undone logs as unchanged");
+	assert.equal(records[0].fixed, typed, "the record's fixed text is the text as typed");
+	assert.deepEqual(records[0].changes, [{ from: "herdr", to: "header", undone: "kept word" }]);
+});
+
+test("a possibly hint alone on a Kept word leaves the run unchanged", () => {
+	const workspace = makeWorkspace();
+	writeKeptWords(workspace, "herdr\n");
+	const typed = "check herdr now";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: "check herdr (possibly header) now",
+			changes: [{ word: "herdr", possibly: ["header"] }],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), typed, "the main model receives the prompt as typed, with no hint");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records[0].outcome, "unchanged");
+	assert.deepEqual(records[0].changes, [{ word: "herdr", possibly: ["header"], undone: "kept word" }]);
+});
+
+test("a missing Kept words list is treated as empty and the prompt still goes on", () => {
+	const workspace = makeWorkspace();
+
+	const run = runPi(workspace, "check herdr and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "herdr", to: "header" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "check header and the parser", "with no list the Fixer's changes stand");
+});
+
+test("an unreadable Kept words list is treated as empty and the prompt still goes on", () => {
+	const workspace = makeWorkspace();
+	mkdirSync(keptWordsList(workspace), { recursive: true });
+
+	const run = runPi(workspace, "check herdr and teh parser", {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "herdr", to: "header" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "check header and the parser", "a list that cannot be read keeps nothing");
+});
+
+test("the Kept words list falls back to ~/.local/share beside the Correction log when XDG_DATA_HOME is unset", () => {
+	const workspace = makeWorkspace();
+	const fallbackDir = join(workspace.home, ".local", "share", "pi-prompterize");
+	mkdirSync(fallbackDir, { recursive: true });
+	writeFileSync(join(fallbackDir, "kept-words.txt"), "herdr\n");
+
+	const run = runPi(workspace, "check herdr and teh parser", {
+		XDG_DATA_HOME: undefined,
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
+			{ from: "herdr", to: "header" },
+			{ from: "teh", to: "the" },
+		]),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main[0].messages.at(-1), "check herdr and the parser", "the fallback list keeps herdr");
+	const records = fixerRecords(join(fallbackDir, "corrections.jsonl"));
+	assert.equal(records.length, 1, "the Correction log sits in the same fallback folder");
 });
 
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {

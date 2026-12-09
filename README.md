@@ -95,6 +95,25 @@ pi's `input` event carries a prompt's text, its images and where it came from, b
 says which part of the text was pasted. Pasted text that is none of the spans above is therefore
 fixed like typed text.
 
+### Kept words
+
+Some words are names, not mistakes: a tool or project name such as `herdr` is one wrong letter
+from an ordinary English word, so the Fixer's model may turn it into that word. The **Kept words
+list** names the words the Fixer must never change. It is a plain-text file beside the Correction
+log, at `$XDG_DATA_HOME/pi-prompterize/kept-words.txt`, falling back to
+`~/.local/share/pi-prompterize/kept-words.txt` when `XDG_DATA_HOME` is unset. The Boss edits it by
+hand: one word per line, and blank lines and lines starting with `#` are ignored. Matching
+ignores case. A missing or unreadable list is treated as empty, so a broken file never stops a
+prompt. The package ships no Kept words, so nobody else's names are in your copy.
+
+No Kept words are sent to the Fixer's model. When its reply changes a Kept word anyway, the
+extension takes that one change back after its checks pass: it swaps the change back to the
+typed text in the checked reply, at the place the checks recorded for it, so the reply's other
+fixes still land where the checks found them. A typo fix is taken
+back when its `from` holds a Kept word as a whole word, even inside a multi-word `from` such as
+`claude bridge`, and a possibly hint is taken back when its word is a Kept word. A run whose every
+change was taken back is logged with outcome `unchanged`.
+
 ### Skip prefix
 
 Start a typed prompt with `*` to send it without the Fixer and without the Clarity note. The
@@ -154,6 +173,12 @@ smarter model can study it. One line holds one run:
 
 Each entry in `changes` is either a typo fix as a `from`/`to` pair, or a possibly hint: the `word`
 as typed with the real names close to it.
+
+A change the extension took back because it touches a Kept word (see Kept words above) stays in
+`changes` beside its `from` and `to`, or its `word` and `possibly`, with `"undone": "kept word"`.
+For example, a reply that changed `herdr` to `header` while `herdr` is on the Kept words list is
+recorded as `{ "from": "herdr", "to": "header", "undone": "kept word" }`, and `fixed` holds the
+text the main agent received, with `herdr` as typed and the reply's other changes applied.
 
 `outcome` is `fixed`, `unchanged`, `error` or `cancelled`; an error record carries the failure's
 message in `error` and the prompt as typed in `fixed`. A cancelled record carries the prompt as
