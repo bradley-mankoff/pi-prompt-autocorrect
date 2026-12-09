@@ -42,7 +42,7 @@ export type KnownWords = {
 };
 
 /** The slice of one assistant message that this module reads: its role, and what it carries. */
-type AssistantMessageSlice = { role?: unknown; content?: unknown };
+export type AssistantMessageSlice = { role?: unknown; content?: unknown };
 
 /**
  * The slice of one entry on the current session branch that this module reads: its message,
@@ -55,14 +55,14 @@ export type SessionBranchEntry = {
 	message?: AssistantMessageSlice;
 };
 
-/** One word in a piece of agent-written text: letters and digits joined by an apostrophe, a hyphen or an underscore between them. */
-const WORD_IN_TEXT = /[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*/gu;
+/** One word in a piece of agent-written text: letters and digits joined by an apostrophe, a hyphen or an underscore between them. Exported so `./weekly-harvest.ts` reads agent words exactly as this module does, rather than spelling the pattern a second way that can drift. */
+export const WORD_IN_TEXT = /[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*/gu;
 
 /** A character that joins a word: a letter, a digit, an apostrophe, a hyphen or an underscore. */
 const WORD_CHARACTER = /[\p{L}\p{N}'_-]/u;
 
-/** Whether a word holds a letter: a word of digits alone is not a name the agent chose. */
-const HAS_LETTER = /[\p{L}]/u;
+/** Whether a word holds a letter: a word of digits alone is not a name the agent chose. Exported with `WORD_IN_TEXT`, for the same reason. */
+export const HAS_LETTER = /[\p{L}]/u;
 
 /** The Dictionary's words, loaded on first use and then kept for the rest of this pi process. */
 let dictionaryWords: ReadonlySet<string> | undefined;
@@ -195,8 +195,13 @@ function sessionAgentWords(sessionBranch: ReadonlyArray<SessionBranchEntry>, dic
 	return words;
 }
 
-/** The texts one assistant message carries: its text parts, and every string value in its tool calls' arguments. */
-function assistantTexts(message: AssistantMessageSlice): Array<string> {
+/**
+ * The text parts of one assistant message, never its tool calls: a string content whole, and
+ * each part of type text carrying a string. Exported for `./weekly-harvest.ts`, which counts
+ * only an agent's own text, where the session words above also count the string values in
+ * tool call arguments.
+ */
+export function assistantTextParts(message: AssistantMessageSlice): Array<string> {
 	const { content } = message;
 
 	if (typeof content === "string") {return [content];}
@@ -212,7 +217,25 @@ function assistantTexts(message: AssistantMessageSlice): Array<string> {
 
 		if (item.type === "text" && "text" in item && typeof item.text === "string") {
 			texts.push(item.text);
-		} else if (item.type === "toolCall" && "arguments" in item && isJsonValue(item.arguments)) {
+		}
+	}
+
+	return texts;
+}
+
+/** The texts one assistant message carries: its text parts, and every string value in its tool calls' arguments. */
+function assistantTexts(message: AssistantMessageSlice): Array<string> {
+	const texts = assistantTextParts(message);
+	const { content } = message;
+
+	if (!Array.isArray(content)) {return texts;}
+
+	for (const part of content) {
+		const item: unknown = part;
+
+		if (typeof item !== "object" || item === null || !("type" in item)) {continue;}
+
+		if (item.type === "toolCall" && "arguments" in item && isJsonValue(item.arguments)) {
 			texts.push(...argumentStrings(item.arguments));
 		}
 	}

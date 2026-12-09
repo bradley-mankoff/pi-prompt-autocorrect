@@ -2915,12 +2915,17 @@ async function waitForHarvestTime(workspace: Workspace, root: string): Promise<v
 	}, `the harvest to record a time for ${root}`, 30_000);
 }
 
-/** The local calendar date of `date`, as the harvest writes it in its `# added` line. */
+/**
+ * The local calendar date of `date`, as the harvest writes it in its `# added` line. Formatted
+ * through `Intl.DateTimeFormat` rather than with the padding arithmetic the harvest itself
+ * uses, so the expected value comes from an independent source and cannot merely agree with
+ * a bug in that arithmetic.
+ */
 function localDateText(date: Date): string {
-	const month = String(date.getMonth() + 1).padStart(2, "0");
-	const day = String(date.getDate()).padStart(2, "0");
+	const parts = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
+	const byKind = new Map(parts.map((part) => [part.type, part.value]));
 
-	return `${date.getFullYear()}-${month}-${day}`;
+	return `${byKind.get("year")}-${byKind.get("month")}-${byKind.get("day")}`;
 }
 
 /**
@@ -2993,7 +2998,6 @@ test("starting another session within the week adds nothing, and the recorded ha
 	assert.equal(keptWordsText(workspace).includes("secondweekword"), false, "within the week nothing is added");
 	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged");
 });
-
 
 test("each sessions root harvests on its own week, so a root with no recorded harvest reads the whole log", async () => {
 	const workspace = makeWorkspace();

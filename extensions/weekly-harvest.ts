@@ -44,7 +44,8 @@
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { loadKnownWords } from "./known-words.ts";
+import { loadKnownWords, assistantTextParts, HAS_LETTER, WORD_IN_TEXT } from "./known-words.ts";
+import type { AssistantMessageSlice } from "./known-words.ts";
 
 /** How long a week is, in milliseconds: a root whose last harvest is younger than this is not due. */
 const WEEK_MS = 7 * 86_400_000;
@@ -52,17 +53,28 @@ const WEEK_MS = 7 * 86_400_000;
 /** How long the harvest may run before it gives up, in milliseconds. */
 const HARVEST_TIMEOUT_MS = 10_000;
 
-/** One word: letters and digits joined by an apostrophe, a hyphen or an underscore between them. */
-const SINGLE_WORD = /^[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*$/u;
+/** One word whole: `WORD_IN_TEXT` from `./known-words.ts` anchored, so a candidate is read as one word exactly as agent text is read into words there, and the two patterns cannot drift apart. */
+const SINGLE_WORD = new RegExp(`^${WORD_IN_TEXT.source}$`, "u");
 
-/** One word in a piece of agent-written text: letters and digits joined by an apostrophe, a hyphen or an underscore between them, exactly as the session agent words in `./known-words.ts` read them. */
-const WORD_IN_TEXT = /[\p{L}\p{N}]+(?:['_-][\p{L}\p{N}]+)*/gu;
-
-/** Whether a word holds a letter: a word of digits alone is not a name an agent chose. */
-const HAS_LETTER = /[\p{L}]/u;
+/** A code fence at a line's start: three or more backticks or tildes, before any of the line's other text. */
+const FENCE_AT_LINE_START = /^\s*(`{3,}|~{3,})/u;
 
 /** The sessions roots a harvest is already running for, so two starts of one pi cannot harvest it twice at once. */
 const runningRoots = new Set<string>();
+
+/** Whether the harvest's deadline, in milliseconds since the epoch, has passed. */
+function pastDeadline(deadline: number): boolean {
+	return Date.now() > deadline;
+}
+
+/**
+ * Give up the harvest at its deadline. The one place that says so, so every check on the way
+ * fails the same way; the caller ends the harvest quietly with the time unchanged, keeping
+ * the words already accepted.
+ */
+function giveUp(): never {
+	throw new Error("the harvest gave up after its time limit");
+}
 
 /**
  * Run the Weekly harvest for `sessionsRoot` if a week has passed for it, appending the words it
@@ -109,7 +121,7 @@ async function harvest(pi: Pick<ExtensionAPI, "exec">, sessionsRoot: string, kep
 	try {
 		await agentWroteCandidates(pi, sessionsRoot, candidates, deadline, accepted);
 
-		if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+		if (pastDeadline(deadline)) {giveUp();}
 	} catch (error) {
 		// Words accepted before the failure are kept even though the pass failed: on a first
 		// harvest over every session on this Mac the limit can arrive with names already found,
@@ -300,6 +312,11 @@ function candidateWordOf(change: TypoFixChange): string | undefined {
 }
 
 /**
+ * The candidates a search still waits for, and the words it has accepted so far, in the order it found them: the two halves of one search, passed to each file it reads together so neither half travels without the other.
+ */
+type CandidateSearch = { pending: Set<string>; accepted: Array<string> };
+
+/**
  * Which of `candidates` an agent wrote in a reply in any session under `sessionsRoot`, added to
  * `accepted` as each is found so a failure part-way keeps the words already accepted. One
  * ripgrep search carries every candidate as a fixed pattern and asks only for the names of the
@@ -321,7 +338,7 @@ async function agentWroteCandidates(
 
 	const remaining = deadline - Date.now();
 
-	if (remaining <= 0) {throw new Error("the harvest gave up after ten seconds");}
+	if (remaining <= 0) {giveUp();}
 
 	const args = ["-F", "-w", "-l", "--no-messages", ...candidates.flatMap((candidate) => ["-e", candidate]), "."];
 
@@ -331,29 +348,29 @@ async function agentWroteCandidates(
 
 	if (code !== 0) {throw new Error(`ripgrep searching the sessions root failed with ${code}`);}
 
-	if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+	if (pastDeadline(deadline)) {giveUp();}
 
-	const pending = new Set(candidates);
+	const search: CandidateSearch = { pending: new Set(candidates), accepted };
 
 	for (const file of stdout.split("\n")) {
-		if (file.trim().length === 0 || pending.size === 0) {continue;}
+		if (file.trim().length === 0 || search.pending.size === 0) {continue;}
 
-		await acceptWordsInFile(join(sessionsRoot, file), pending, accepted, deadline);
+		await acceptWordsInFile(join(sessionsRoot, file), search, deadline);
 	}
 }
 
 /**
  * Accept, from the session file at `path`, each still-pending candidate an assistant message on
- * one of its lines wrote exactly as typed, removing it from `pending` and adding it to
- * `accepted`. The file is read whole and its lines scanned in order, checking the deadline as
+ * one of its lines wrote exactly as typed, removing it from `search.pending` and adding it to
+ * `search.accepted`. The file is read whole and its lines scanned in order, checking the deadline as
  * the scan goes, so a long file cannot carry the harvest past its limit unchecked. A line is
  * parsed only when it could be an assistant entry at all - every such entry's JSON holds the
  * word assistant as the role's value, whatever order pi writes its keys in - and a parsed
- * assistant message contributes its words to check against `pending`, so the scan costs one
+ * assistant message contributes its words to check against `search.pending`, so the scan costs one
  * parse per assistant line however many candidates remain. Reading past the deadline fails
- * the harvest with the words accepted so far standing in `accepted`.
+ * the harvest with the words accepted so far standing in `search.accepted`.
  */
-async function acceptWordsInFile(path: string, pending: Set<string>, accepted: Array<string>, deadline: number): Promise<void> {
+async function acceptWordsInFile(path: string, search: CandidateSearch, deadline: number): Promise<void> {
 	const text = await readFile(path, "utf8");
 	let sinceDeadlineCheck = 0;
 
@@ -363,38 +380,38 @@ async function acceptWordsInFile(path: string, pending: Set<string>, accepted: A
 		if (sinceDeadlineCheck >= 512) {
 			sinceDeadlineCheck = 0;
 
-			if (Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+			if (pastDeadline(deadline)) {giveUp();}
 		}
 
-		if (pending.size === 0) {break;}
+		if (search.pending.size === 0) {break;}
 
 		if (!line.includes("assistant")) {continue;}
 
 		for (const agentText of assistantTextsOfLine(line)) {
 			for (const word of unquotedText(agentText).match(WORD_IN_TEXT) ?? []) {
-				if (pending.has(word)) {
-					pending.delete(word);
-					accepted.push(word);
+				if (search.pending.has(word)) {
+					search.pending.delete(word);
+					search.accepted.push(word);
 				}
 			}
 		}
 	}
 
-	if (pending.size > 0 && Date.now() > deadline) {throw new Error("the harvest gave up after ten seconds");}
+	if (search.pending.size > 0 && pastDeadline(deadline)) {giveUp();}
 }
 
 /**
- * The texts the assistant message on session line `text` carries: the line is parsed as one
+ * The texts the assistant message on session `line` carries: the line is parsed as one
  * session entry, and only an entry whose message is an assistant's counts, in its text parts
  * alone. A line that does not parse, the Boss's messages, tool calls, tool results and every
  * other entry carry no writing of an agent's for the harvest: an agent quoting the Boss in a
  * tool argument is not the agent writing a name in its own reply.
  */
-function assistantTextsOfLine(text: string): Array<string> {
+function assistantTextsOfLine(line: string): Array<string> {
 	let entry: unknown;
 
 	try {
-		entry = JSON.parse(text);
+		entry = JSON.parse(line);
 	} catch {
 		return [];
 	}
@@ -403,38 +420,12 @@ function assistantTextsOfLine(text: string): Array<string> {
 
 	if (!isAssistantMessage(entry.message)) {return [];}
 
-	return assistantTextsOf(entry.message);
+	return assistantTextParts(entry.message);
 }
-
-/** The slice of one assistant message that this module reads: its role, and what it carries. */
-type AssistantMessageSlice = { role?: unknown; content?: unknown };
 
 /** Whether `message` is an assistant message: an object whose role is the assistant's. */
 function isAssistantMessage(message: unknown): message is AssistantMessageSlice {
 	return typeof message === "object" && message !== null && "role" in message && message.role === "assistant";
-}
-
-/** The texts one assistant message carries for the harvest: a string content whole, and its text parts. Tool calls carry no text for this pass, however name-shaped their arguments are. */
-function assistantTextsOf(message: AssistantMessageSlice): Array<string> {
-	const { content } = message;
-
-	if (typeof content === "string") {return [content];}
-
-	if (!Array.isArray(content)) {return [];}
-
-	const texts: Array<string> = [];
-
-	for (const part of content) {
-		const item: unknown = part;
-
-		if (typeof item !== "object" || item === null || !("type" in item)) {continue;}
-
-		if (item.type === "text" && "text" in item && typeof item.text === "string") {
-			texts.push(item.text);
-		}
-	}
-
-	return texts;
 }
 
 /**
@@ -459,7 +450,7 @@ function stripFencedBlocks(text: string): string {
 	let openFence: string | undefined;
 
 	for (const line of text.split("\n")) {
-		const fence = /^\s*(`{3,}|~{3,})/.exec(line)?.[1];
+		const fence = FENCE_AT_LINE_START.exec(line)?.[1];
 
 		if (openFence === undefined) {
 			if (fence !== undefined) {
@@ -558,8 +549,10 @@ function stripQuotations(text: string): string {
 
 /**
  * Append the words in `accepted` to the Kept words list at `path`, in the order `candidates`
- * holds them, under one comment line naming the date. Nothing is appended when no word was
- * accepted.
+ * holds them, under one comment line naming the date: `# added <date> by the weekly harvest`.
+ * Nothing is appended when no word was accepted. The list's existing text, which the caller
+ * read before the searches, stands exactly as it was; a list that does not end in a newline
+ * gains one first, so the comment starts on its own line.
  */
 async function appendAcceptedWords(
 	path: string,
@@ -573,16 +566,6 @@ async function appendAcceptedWords(
 
 	if (words.length === 0) {return;}
 
-	await appendHarvestedWords(path, existingText, words, date);
-}
-
-/**
- * Append the accepted words to the Kept words list at `path`, under one comment line naming the
- * date: `# added <date> by the weekly harvest`. The list's existing text, which the caller read
- * before the searches, stands exactly as it was; a list that does not end in a newline gains
- * one first, so the comment starts on its own line.
- */
-async function appendHarvestedWords(path: string, existingText: string, words: Array<string>, date: Date): Promise<void> {
 	// The local date, not the UTC one: in the Boss's evening in US time the UTC date is already
 	// tomorrow, and the line is his record of when the harvest ran.
 	const month = String(date.getMonth() + 1).padStart(2, "0");
