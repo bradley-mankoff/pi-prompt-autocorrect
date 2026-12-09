@@ -1144,6 +1144,90 @@ test("a reply whose only difference is an unlisted whitespace change is rejected
 	assertRejectedAsUnreported(workspace, typed, /where the reply has " "/);
 });
 
+test("fixing i to I in \"is it i who\" reaches the main model as \"is it I who\" with outcome fixed", () => {
+	const workspace = makeWorkspace();
+	const typed = "is it i who";
+	const fixed = "is it I who";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "i", to: "I" }] }),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), fixed, "the main model received the whole word i fixed, not the i inside is or it");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "fixed", "the guard accepted the reply");
+	assert.equal(records[0].fixed, fixed, "the Correction log holds the text the main model received");
+});
+
+test("a possibly hint for ding lands after the whole word ding, never inside dings", () => {
+	const workspace = makeWorkspace();
+	const typed = "fix the dings and the ding file";
+	const hinted = "fix the dings and the ding (possibly extensions/ding.ts) file";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: hinted,
+			changes: [{ word: "ding", possibly: ["extensions/ding.ts"] }],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), hinted, "the possibly hint follows the whole word ding and leaves dings untouched");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "fixed", "the guard accepted the reply");
+});
+
+test("each typo fix applies at or after the end of the previous change", () => {
+	const workspace = makeWorkspace();
+	const typed = "a b";
+	const fixed = "b c";
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({
+			text: fixed,
+			changes: [
+				{ from: "a", to: "b" },
+				{ from: "b", to: "c" },
+			],
+		}),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), fixed, "the second fix lands on the typed b, not on the b the first fix made");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "fixed", "the guard accepted the reply");
+});
+
+test("a fix for i lands on the whole word i beside a letter held in two UTF-16 units, never on the i touching it", () => {
+	const workspace = makeWorkspace();
+	// U+10348 is a Gothic letter: one character, held in two UTF-16 units, so an i beside it is inside a word.
+	const astralLetter = "\u{10348}";
+	const typed = `${astralLetter}i i${astralLetter} i who`;
+	const fixed = `${astralLetter}i i${astralLetter} I who`;
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "i", to: "I" }] }),
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), fixed, "the main model received the whole word i fixed, not an i touching the two-unit letter");
+	const records = fixerRecords(correctionLog(workspace));
+	assert.equal(records.length, 1, "the run was logged");
+	assert.equal(records[0].outcome, "fixed", "the guard accepted the reply");
+});
+
 /**
  * The real-name tests: the same pi session seam, in a repo whose tracked files are the real names
  * the Fixer may offer its model. A test reads what the Fixer's model was sent and what the main

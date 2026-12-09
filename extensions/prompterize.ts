@@ -608,6 +608,101 @@ function checkPlaceholders(reply: string, spans: Array<ProtectedSpan>): void {
 	}
 }
 
+/** A letter or digit, in any script, for the whole-word checks below. */
+const LETTER_OR_DIGIT = /[\p{L}\p{N}]/u;
+
+/** Whether one character is a letter or a digit, for the whole-word checks below. */
+function isLetterOrDigit(character: string | undefined): boolean {
+	return character !== undefined && LETTER_OR_DIGIT.test(character);
+}
+
+/**
+ * The whole character just before `index` in `text`, or nothing when `index` is at the start: a
+ * character held in two UTF-16 units (a letter outside the basic multilingual plane, say) comes
+ * back as both units, never as the trailing half alone, which is not a letter or a digit.
+ */
+function characterBefore(text: string, index: number): string | undefined {
+	if (index <= 0) {return undefined;}
+
+	const code = text.codePointAt(index - 1);
+
+	// The unit before `index` is the trailing half of a two-unit character, which starts one unit earlier.
+	return code !== undefined && code >= 0xdc_00 && code <= 0xdf_ff ? text.slice(index - 2, index) : text.slice(index - 1, index);
+}
+
+/** The whole character at `index` in `text`, or nothing when `index` is past the end. */
+function characterAt(text: string, index: number): string | undefined {
+	const code = text.codePointAt(index);
+
+	return code === undefined ? undefined : String.fromCodePoint(code);
+}
+
+/**
+ * The first whole-word occurrence of `needle` in `text` at or after `fromIndex`, or -1 when there
+ * is none. Whole word means: when the needle starts with a letter or digit, the character before
+ * the occurrence is not a letter or digit (or there is none), and when it ends with a letter or
+ * digit, the character after the occurrence is not one either. A needle that starts or ends with
+ * any other character carries no check on that side, so ".ts" or "teh," may sit beside letters.
+ */
+function firstWholeWordOccurrence(text: string, needle: string, fromIndex: number): number {
+	if (needle.length === 0) {return -1;}
+
+	const startsWithLetterOrDigit = isLetterOrDigit(characterAt(needle, 0));
+	const endsWithLetterOrDigit = isLetterOrDigit(characterBefore(needle, needle.length));
+	let at = text.indexOf(needle, fromIndex);
+
+	while (at >= 0) {
+		const beforeIsWholeWordBoundary = !startsWithLetterOrDigit || !isLetterOrDigit(characterBefore(text, at));
+		const after = at + needle.length;
+		const afterIsWholeWordBoundary = !endsWithLetterOrDigit || !isLetterOrDigit(characterAt(text, after));
+
+		if (beforeIsWholeWordBoundary && afterIsWholeWordBoundary) {return at;}
+
+		at = text.indexOf(needle, at + 1);
+	}
+
+	return -1;
+}
+
+/**
+ * Apply each listed change to `request`, in order, and return the resulting text: each typo fix
+ * replaces its `from`, and each possibly hint is added right after its word. Every change applies
+ * at the first whole-word occurrence of its text at or after the end of the previous change, so a
+ * fix of "i" to "I" lands on the word i, never on the i inside "is", and a hint for "ding" lands
+ * after the word ding, never inside "dings". A change whose text the prompt does not contain at
+ * or after the previous change throws, naming the missing text. The guard calls this to check a
+ * reply, and undoing a change later builds the received text by calling it with only the changes
+ * that stand, so the two can never disagree about where a change lands.
+ */
+function applyChanges(request: string, changes: Array<FixerChange>): string {
+	let applied = request;
+	let searchFrom = 0;
+
+	for (const change of changes) {
+		const isTypoFix = "from" in change;
+		const needle = isTypoFix ? change.from : change.word;
+		const at = firstWholeWordOccurrence(applied, needle, searchFrom);
+
+		if (at < 0) {
+			throw new Error(
+				isTypoFix
+					? `the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`
+					: `the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`,
+			);
+		}
+
+		// A typo fix replaces its word; a possibly hint is inserted right after its word, replacing nothing.
+		const inserted = isTypoFix ? change.to : ` (possibly ${change.possibly.join(" or ")})`;
+		const insertAt = isTypoFix ? at : at + needle.length;
+		const removedLength = isTypoFix ? needle.length : 0;
+
+		applied = applied.slice(0, insertAt) + inserted + applied.slice(insertAt + removedLength);
+		searchFrom = insertAt + inserted.length;
+	}
+
+	return applied;
+}
+
 /**
  * Check the Fixer's reply against its own changes list: the reply must be the request text with
  * each listed typo fix applied once, in order, and each possibly hint added after its word. Any
@@ -615,25 +710,7 @@ function checkPlaceholders(reply: string, spans: Array<ProtectedSpan>): void {
  * text is rejected so the Boss's words reach the main agent as typed.
  */
 function checkChanges(request: string, reply: string, changes: Array<FixerChange>): void {
-	let expected = request;
-
-	for (const change of changes) {
-		if ("from" in change) {
-			const at = expected.indexOf(change.from);
-
-			if (at < 0) {throw new Error(`the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`);}
-
-			expected = expected.slice(0, at) + change.to + expected.slice(at + change.from.length);
-			continue;
-		}
-
-		const at = expected.indexOf(change.word);
-
-		if (at < 0) {throw new Error(`the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`);}
-
-		const hint = ` (possibly ${change.possibly.join(" or ")})`;
-		expected = expected.slice(0, at + change.word.length) + hint + expected.slice(at + change.word.length);
-	}
+	const expected = applyChanges(request, changes);
 
 	if (reply === expected) {return;}
 
