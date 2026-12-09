@@ -970,6 +970,26 @@ test("a quotation holding a URL reaches the Fixer's model as one placeholder and
 	assert.equal(main[0].messages.at(-1), 'Please She wrote "read https://example.com/teh-config now" then the "c" fails');
 });
 
+test("a curly quotation holding a URL at its end reaches the Fixer's model as one placeholder and the main model byte for byte, while a typo and a second quotation after it are handled on their own", () => {
+	const workspace = makeWorkspace();
+	const typed = 'pleas She wrote “see https://example.com/teh-config” and fix teh “b” build';
+
+	const run = runPi(workspace, typed, {
+		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
+	});
+
+	assert.equal(run.status, 0, run.stderr);
+	const fixer = reached(workspace, "opencode-go");
+	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
+	const request = fixer[0].messages.at(-1) ?? "";
+	assert.equal(request.includes('“see'), false, "the Fixer's model did not see the start of the quotation");
+	assert.equal(request.includes("https://"), false, "the Fixer's model did not see the URL on its own");
+	assert.equal(placeholdersIn(request).length, 2, "the first quotation and the second quotation each became one placeholder");
+	const main = reached(workspace, "prompterize-test");
+	assert.equal(main.length, 1, "the prompt reached the main model once");
+	assert.equal(main[0].messages.at(-1), 'Please She wrote “see https://example.com/teh-config” and fix the “b” build');
+});
+
 test("a quotation holding inline code reaches the Fixer's model as one placeholder and the main model byte for byte, while a typo and a second quotation after it are handled on their own", () => {
 	const workspace = makeWorkspace();
 	const typed = 'pleas say "run `tehConfig` now" and teh "b" build';

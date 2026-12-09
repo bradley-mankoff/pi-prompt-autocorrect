@@ -588,13 +588,13 @@ function claimInlineCode(text: string, claims: SpanClaims): void {
 	}
 }
 
-/** Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket outside. */
+/** Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket outside. A curly quote mark ends a URL just as a straight one does, so a URL at the end of a curly quotation cannot swallow that quotation's closing mark. */
 function claimUrls(text: string, claims: SpanClaims): void {
-	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`]+/g)) {
+	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`“”]+/g)) {
 		const start = match.index;
 		let stop = start + match[0].length;
 
-		while (stop > start && ".,;:!?'\"".includes(text[stop - 1])) {stop -= 1;}
+		while (stop > start && ".,;:!?'\"”".includes(text[stop - 1])) {stop -= 1;}
 
 		for (const [opening, closing] of [
 			["(", ")"],
