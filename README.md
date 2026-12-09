@@ -107,8 +107,9 @@ ignores case. A missing or unreadable list is treated as empty, so a broken file
 prompt. The package ships no Kept words, so nobody else's names are in your copy.
 
 No Kept words are sent to the Fixer's model. When its reply changes a Kept word anyway, the
-extension takes that one change back after its checks pass, and the prompt the main agent receives
-is built from the reply's remaining changes, so the other fixes still land. A typo fix is taken
+extension takes that one change back after its checks pass: it swaps the change back to the
+typed text in the checked reply, at the place the checks recorded for it, so the reply's other
+fixes still land where the checks found them. A typo fix is taken
 back when its `from` holds a Kept word as a whole word, even inside a multi-word `from` such as
 `claude bridge`, and a possibly hint is taken back when its word is a Kept word. A run whose every
 change was taken back is logged with outcome `unchanged`.

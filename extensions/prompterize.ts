@@ -39,13 +39,12 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
-import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import { closeRealNames } from './real-names.ts';
 import type { RealNameMatch } from './real-names.ts';
-import { loadKeptWords } from './known-words.ts';
+import { keptWordsListPath, loadKeptWords } from './known-words.ts';
 import type { KeptWords } from './known-words.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
@@ -745,13 +744,15 @@ function checkChanges(request: string, reply: string, changes: Array<FixerChange
  * and a standing change keeps the occurrence the guard checked even when an undone change
  * before it named the same word again.
  */
-function textWithUndoneChangesUndone(checkedText: string, placements: Array<ChangePlacement>, changes: Array<FixerChange>): string {
+function swapUndoneChangesBack(checkedText: string, placements: Array<ChangePlacement>, changes: Array<FixerChange>): string {
 	let received = checkedText;
 
 	for (let index = changes.length - 1; index >= 0; index -= 1) {
 		if (changes[index]?.undone === undefined) {continue;}
 
 		const placement = placements[index];
+
+		if (placement === undefined) {continue;}
 
 		received = received.slice(0, placement.at) + placement.typedText + received.slice(placement.at + placement.insertedLength);
 	}
@@ -798,7 +799,7 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
  * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
  * possibly hint when its word is one.
  */
-function undoneKeptWordChange(change: FixerChange, keptWords: KeptWords): FixerChange {
+function markChangeUndoneForKeptWord(change: FixerChange, keptWords: KeptWords): FixerChange {
 	const text = "from" in change ? change.from : change.word;
 
 	if (!keptWords.touchesKeptWord(text)) {return change;}
@@ -919,9 +920,9 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 
 		const changes = parsed.changes
 			.map((change) => restoreChange(change, protectedPrompt.spans))
-			.map((change) => undoneKeptWordChange(change, keptWords));
+			.map((change) => markChangeUndoneForKeptWord(change, keptWords));
 
-		const fixed = restoreSpans(textWithUndoneChangesUndone(parsed.text, placements, changes), protectedPrompt.spans);
+		const fixed = restoreSpans(swapUndoneChangesBack(parsed.text, placements, changes), protectedPrompt.spans);
 
 		return runEnded(started, {
 			outcome: fixed === prompt ? "unchanged" : "fixed",
@@ -945,11 +946,9 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 	}
 }
 
-/** The Correction log's one file, outside every repo: under XDG_DATA_HOME, or ~/.local/share. */
+/** The Correction log's one file, outside every repo, beside the Kept words list: the same folder, so the two paths can never drift apart. */
 function correctionLogPath(): string {
-	const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
-
-	return join(dataHome, "pi-prompterize", "corrections.jsonl");
+	return join(dirname(keptWordsListPath()), "corrections.jsonl");
 }
 
 /** The repo a prompt was typed in, so a correction can be judged against the code as it was then. */

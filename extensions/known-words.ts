@@ -39,21 +39,21 @@ export function keptWordsListPath(): string {
 }
 
 /**
- * Read the Kept words list at `path` and answer with its words. A list that cannot be read is
- * an empty list: the prompt goes on with nothing kept rather than stopping on a broken file.
+ * Read the Kept words list and answer with its words. A list that cannot be read is an empty
+ * list: the prompt goes on with nothing kept rather than stopping on a broken file.
  */
-export async function loadKeptWords(path: string = keptWordsListPath()): Promise<KeptWords> {
-	let text: string;
+export async function loadKeptWords(): Promise<KeptWords> {
+	let listText = "";
 
 	try {
-		text = await readFile(path, "utf8");
+		listText = await readFile(keptWordsListPath(), "utf8");
 	} catch {
-		return { touchesKeptWord: () => false };
+		// A missing or unreadable list keeps nothing, so the words parsed below are empty.
 	}
 
 	const words = new Set<string>();
 
-	for (const line of text.split("\n")) {
+	for (const line of listText.split("\n")) {
 		const word = line.trim().toLowerCase();
 
 		if (word.length === 0 || word.startsWith("#")) {continue;}
@@ -61,7 +61,7 @@ export async function loadKeptWords(path: string = keptWordsListPath()): Promise
 		words.add(word);
 	}
 
-	return { touchesKeptWord: (candidate) => holdsKeptWord(candidate, words) };
+	return { touchesKeptWord: (text) => holdsKeptWord(text, words) };
 }
 
 /** Whether `text` holds one of `words` as a whole word, on either side of which no word character sits. */

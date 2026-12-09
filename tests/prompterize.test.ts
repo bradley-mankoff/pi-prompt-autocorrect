@@ -397,6 +397,17 @@ function writeKeptWords(workspace: Workspace, text: string): void {
 	writeFileSync(keptWordsList(workspace), text);
 }
 
+/** The `undone` field one change in a Fixer record carries, checked as a string when it is there. */
+function undoneFieldOf(item: { undone?: unknown }, line: string): string | undefined {
+	const undone: unknown = "undone" in item ? item.undone : undefined;
+
+	if (undone !== undefined && typeof undone !== "string") {
+		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
+	}
+
+	return undone;
+}
+
 /** One Fixer record of the Correction log, parsed and checked field by field. */
 function fixerRecordFromJson(line: string): FixerRecord {
 	const value = jsonObject(line);
@@ -444,11 +455,7 @@ function fixerRecordFromJson(line: string): FixerRecord {
 		}
 
 		if ("from" in item && "to" in item && typeof item.from === "string" && typeof item.to === "string") {
-			const undone: unknown = "undone" in item ? item.undone : undefined;
-
-			if (undone !== undefined && typeof undone !== "string") {
-				throw new Error(`a Correction log line is not a Fixer record: ${line}`);
-			}
+			const undone = undoneFieldOf(item, line);
 
 			changes.push(undone === undefined ? { from: item.from, to: item.to } : { from: item.from, to: item.to, undone });
 
@@ -466,11 +473,7 @@ function fixerRecordFromJson(line: string): FixerRecord {
 				possibly.push(candidate);
 			}
 
-			const undone: unknown = "undone" in item ? item.undone : undefined;
-
-			if (undone !== undefined && typeof undone !== "string") {
-				throw new Error(`a Correction log line is not a Fixer record: ${line}`);
-			}
+			const undone = undoneFieldOf(item, line);
 
 			changes.push(undone === undefined ? { word: item.word, possibly } : { word: item.word, possibly, undone });
 
