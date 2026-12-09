@@ -21,6 +21,11 @@
  * fix applied once, in order, and each possibly hint added after its word. Anything else, even an
  * unreported whitespace change, is rejected the same way.
  *
+ * After the guard passes, the extension undoes each change that touches a Kept word (see
+ * `./known-words.ts`), keeping the reply's other changes: the text the main agent receives is
+ * built by applying only the changes that stand, and the Correction log marks each Undone
+ * change with `"undone": "kept word"`.
+ *
  * While the Fixer's model runs, pi's status line shows "fixing prompt…", and Esc aborts the call.
  * The prompt then goes on as typed and the Correction log records the run as cancelled with the
  * time waited. The status is cleared however the call ends.
@@ -39,6 +44,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import { closeRealNames } from './real-names.ts';
 import type { RealNameMatch } from './real-names.ts';
+import { loadKeptWords } from './known-words.ts';
+import type { KeptWords } from './known-words.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -105,10 +112,10 @@ const CLARITY_NOTE = `Clarity note: before acting, judge whether this prompt is 
 Do not add or call a tool for this; ask the questions in your reply.`;
 
 /** A typo the Fixer fixed: the text as typed, and the text after fixing. */
-type TypoFix = { from: string; to: string };
+type TypoFix = { from: string; to: string; undone?: "kept word" };
 
 /** A possibly hint the Fixer added: the word as typed, and the real names close to it. */
-type PossiblyHint = { word: string; possibly: Array<string> };
+type PossiblyHint = { word: string; possibly: Array<string>; undone?: "kept word" };
 
 /**
  * One entry in the Fixer's changes list: a typo it fixed, or a word it left as typed with a
@@ -754,6 +761,19 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
 	return { word: restoreSpans(change.word, spans), possibly: change.possibly.map((name) => restoreSpans(name, spans)) };
 }
 
+/**
+ * The change marked undone when it touches a Kept word, and the change itself when it does
+ * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
+ * possibly hint when its word is one.
+ */
+function undoneKeptWordChange(change: FixerChange, keptWords: KeptWords): FixerChange {
+	const text = "from" in change ? change.from : change.word;
+
+	if (!keptWords.touchesKeptWord(text)) {return change;}
+
+	return { ...change, undone: "kept word" };
+}
+
 /** The status line pi shows while the Fixer waits on its model. */
 const FIXER_STATUS_KEY = "prompterize";
 const FIXER_STATUS_TEXT = "fixing prompt…";
@@ -857,13 +877,30 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 
 		const parsed = parseReply(textOf(reply));
 		checkPlaceholders(parsed.text, protectedPrompt.spans);
+
 		checkChanges(protectedPrompt.text, parsed.text, parsed.changes);
-		const fixed = restoreSpans(parsed.text, protectedPrompt.spans);
+
+		// The guard has passed, so undo each change that touches a Kept word and build the
+		// received text from only the changes that stand, through the same whole-word
+		// application the guard used.
+		const keptWords = await loadKeptWords();
+
+		const changes = parsed.changes
+			.map((change) => restoreChange(change, protectedPrompt.spans))
+			.map((change) => undoneKeptWordChange(change, keptWords));
+
+		const standing: Array<FixerChange> = [];
+
+		for (const [index, change] of parsed.changes.entries()) {
+			if (changes[index]?.undone === undefined) {standing.push(change);}
+		}
+
+		const fixed = restoreSpans(applyChanges(protectedPrompt.text, standing), protectedPrompt.spans);
 
 		return runEnded(started, {
 			outcome: fixed === prompt ? "unchanged" : "fixed",
 			fixed,
-			changes: parsed.changes.map((change) => restoreChange(change, protectedPrompt.spans)),
+			changes,
 		});
 	} catch (error) {
 		// A provider that fails on the abort, rather than reporting it, still ends as cancelled.
