@@ -12,9 +12,8 @@
  * a name an agent used in conversation. Only conversational sessions - the Boss's panes and
  * the Project Manager panes - count, and genuine names still reach the harvest there because
  * project discussion happens there. The first harvest for a root reads the whole Correction
- * log, so names from
- * before the harvest existed join at once; later harvests read only the records since that
- * root's last harvest.
+ * log, so names from before the harvest existed join at once; later harvests read only the
+ * records since that root's last harvest.
  *
  * The harvest state is `kept-words-harvest.json` beside the Correction log and the Kept words
  * list, holding the time of the last harvest for each sessions root as an ISO time under the
@@ -42,14 +41,14 @@
  * excludes them by glob and the file list is filtered again for the same shapes, because pi
  * names the session folder for a worktree working directory by flattening its path, so that
  * folder holds `-worktrees-` where a literal worktrees folder holds a `worktrees` segment.
- * Accepted words are appended under
- * one comment line, `# added <date> by the weekly harvest`, and only then is the last-harvest
- * time recorded, so a harvest that fails part-way leaves the time unchanged and tries again at
- * the next session start. The harvest gives up after ten seconds, however far it has got, and
- * any failure ends it quietly: the caller launches it without awaiting it, so it never delays
- * a prompt. Words already accepted when the limit is reached are kept on the list either way,
- * so a slow first harvest over every session on this Mac still adds the names it found before
- * giving up, and the next session start resumes with the rest because the time was not recorded.
+ * Accepted words are appended under one comment line, `# added <date> by the weekly harvest`,
+ * and only then is the last-harvest time recorded, so a harvest that fails part-way leaves the
+ * time unchanged and tries again at the next session start. The harvest gives up after ten
+ * seconds, however far it has got, and any failure ends it quietly: the caller launches it
+ * without awaiting it, so it never delays a prompt. Words already accepted when the limit is
+ * reached are kept on the list either way, so a slow first harvest over every session on this
+ * Mac still adds the names it found before giving up, and the next session start resumes with
+ * the rest because the time was not recorded.
  */
 import { appendFile, mkdir, readFile, writeFile } from "node:fs/promises";
 import { dirname, join } from "node:path";
@@ -326,6 +325,15 @@ function candidateWordOf(change: TypoFixChange): string | undefined {
  */
 type CandidateSearch = { pending: Set<string>; accepted: Array<string> };
 
+/** A literal worktrees folder: one path segment, `worktrees`. */
+const WORKTREES_SEGMENT = "worktrees";
+
+/** The flattened folder pi names for a worktree working directory, holding `-worktrees-` where the path's slashes were. */
+const FLATTENED_WORKTREES = "-worktrees-";
+
+/** The ripgrep globs excluding session files under either worktrees shape; `isWorktreeSessionPath` is the same rule read back off a named path, so the two stages cannot drift apart. */
+const WORKTREE_EXCLUSIONS = [`!**/${WORKTREES_SEGMENT}/**`, `!**/*${FLATTENED_WORKTREES}*/**`];
+
 /**
  * Which of `candidates` an agent wrote in a reply in any session under `sessionsRoot`, added to
  * `accepted` as each is found so a failure part-way keeps the words already accepted. One
@@ -360,10 +368,7 @@ async function agentWroteCandidates(
 		// A build Run session's files are never searched: its folder holds a literal `worktrees`
 		// segment or, in the flattened folder pi names for a worktree working directory, the
 		// `-worktrees-` that flattening leaves where the path's slashes were.
-		"-g",
-		"!**/worktrees/**",
-		"-g",
-		"!**/*-worktrees-*/**",
+		...WORKTREE_EXCLUSIONS.flatMap((glob) => ["-g", glob]),
 		...candidates.flatMap((candidate) => ["-e", candidate]),
 		".",
 	];
@@ -389,15 +394,18 @@ async function agentWroteCandidates(
 
 /**
  * Whether the session file at `relativePath` under the sessions root sits under a worktrees
- * path: a path segment that is `worktrees`, or the flattened session folder pi names for a
+ * path: a folder segment that is `worktrees`, or the flattened session folder pi names for a
  * working directory inside a worktree, which holds `-worktrees-` in place of the slashes of
- * the path it encodes. The path is the one ripgrep named relative to the root, so a sessions
- * root that itself sits anywhere at all never costs the harvest its own sessions. Such files
- * are build Run sessions - quoting Beads, Specs and test fixtures - and never count as an
- * agent writing a name in conversation.
+ * the path it encodes. The file name itself never counts, matching the search globs above,
+ * which exclude only files under such a folder. The path is the one ripgrep named relative to
+ * the root, so a sessions root that itself sits anywhere at all never costs the harvest its
+ * own sessions. Such files are build Run sessions - quoting Beads, Specs and test fixtures -
+ * and never count as an agent writing a name in conversation.
  */
 function isWorktreeSessionPath(relativePath: string): boolean {
-	return relativePath.split(/[\\/]/u).some((segment) => segment === "worktrees" || segment.includes("-worktrees-"));
+	const segments = relativePath.split(/[\\/]/u);
+
+	return segments.slice(0, -1).some((segment) => segment === WORKTREES_SEGMENT || segment.includes(FLATTENED_WORKTREES));
 }
 
 /**
