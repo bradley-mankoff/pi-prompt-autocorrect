@@ -429,17 +429,24 @@ function spanClaims(length: number): SpanClaims {
 	const covered = new Uint8Array(length);
 	const ranges: Array<Range> = [];
 
+	/** Mark `[start, stop)` covered and record it as one claimed span. */
+	const claimRange = (start: number, stop: number): boolean => {
+		if (stop <= start) {return false;}
+
+		for (let i = start; i < stop; i += 1) {covered[i] = 1;}
+
+		ranges.push({ start, stop });
+
+		return true;
+	};
+
 	return {
 		take(start, stop) {
 			if (stop <= start) {return false;}
 
 			for (let i = start; i < stop; i += 1) {if (covered[i] === 1) {return false;}}
 
-			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
-
-			ranges.push({ start, stop });
-
-			return true;
+			return claimRange(start, stop);
 		},
 		takeContaining(start, stop) {
 			if (stop <= start) {return false;}
@@ -456,11 +463,7 @@ function spanClaims(length: number): SpanClaims {
 				if (range !== undefined && range.start >= start && range.stop <= stop) {ranges.splice(index, 1);}
 			}
 
-			for (let i = start; i < stop; i += 1) {covered[i] = 1;}
-
-			ranges.push({ start, stop });
-
-			return true;
+			return claimRange(start, stop);
 		},
 		holds: (index) => covered[index] === 1,
 		ranges,
@@ -588,13 +591,17 @@ function claimInlineCode(text: string, claims: SpanClaims): void {
 	}
 }
 
-/** Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket outside. A curly quote mark ends a URL just as a straight one does, so a URL at the end of a curly quotation cannot swallow that quotation's closing mark. */
+/**
+ * Claim each http(s) URL, leaving the sentence's punctuation and any unbalanced closing bracket
+ * outside. A curly quote mark ends a URL just as a straight one does, so a URL at the end of a
+ * curly quotation cannot swallow that quotation's closing mark.
+ */
 function claimUrls(text: string, claims: SpanClaims): void {
 	for (const match of text.matchAll(/https?:\/\/[^\s<>"'`“”]+/g)) {
 		const start = match.index;
 		let stop = start + match[0].length;
 
-		while (stop > start && ".,;:!?'\"”".includes(text[stop - 1])) {stop -= 1;}
+		while (stop > start && ".,;:!?'\"".includes(text[stop - 1])) {stop -= 1;}
 
 		for (const [opening, closing] of [
 			["(", ")"],
@@ -639,20 +646,20 @@ function claimQuotations(text: string, claims: SpanClaims): void {
 	for (let i = 0; i < text.length; i += 1) {
 		if (claims.holds(i)) {continue;}
 
-		const closing = text[i] === '"' ? '"' : text[i] === "“" ? "”" : undefined;
+		const closingQuote = text[i] === '"' ? '"' : text[i] === "“" ? "”" : undefined;
 
-		if (closing === undefined) {continue;}
+		if (closingQuote === undefined) {continue;}
 
 		let stop = i + 1;
 
 		while (stop < text.length && text[stop] !== "\n") {
-			if (text[stop] === closing && !claims.holds(stop)) {break;}
+			if (text[stop] === closingQuote && !claims.holds(stop)) {break;}
 
 			stop += 1;
 		}
 
 		// No matching closing quote on this line, so this quote mark pairs with nothing.
-		if (stop >= text.length || text[stop] !== closing) {continue;}
+		if (stop >= text.length || text[stop] !== closingQuote) {continue;}
 
 		claims.takeContaining(i, stop + 1);
 		i = stop;
