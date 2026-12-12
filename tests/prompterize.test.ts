@@ -1057,6 +1057,10 @@ test("a kept-words.txt left on disk is no longer read, so a mapping for a word i
 		{ from: "herdr", to: "header" },
 		authSessionMapping,
 	], "the herdr change stands with no undone field");
+	// fixerRecordFromJson rebuilds each change from its from/to pair alone, so it would discard an
+	// undone key if the log ever emitted one again; the raw log line is what proves it is absent.
+	const rawLog = readFileSync(correctionLog(workspace), "utf8");
+	assert.equal(rawLog.includes('"undone"'), false, "the raw Correction log carries no undone field, at the top level or inside a change");
 	assert.equal(readFileSync(keptWordsList(workspace), "utf8"), "herdr\n", "kept-words.txt is left on disk untouched");
 });
 

@@ -271,7 +271,7 @@ This work started from **pi-promptimize** by **Dimitri Tholen**
 ([github.com/dimitritholen/pi-promptimize](https://github.com/dimitritholen/pi-promptimize)),
 a pi prompt rewriter with a model picker and a review popup, first seen in his
 r/PiCodingAgent post. pi-prompt-autocorrect takes a different design: no popup and no review step,
-and only typos and real names change.
+and only near-miss real names are mapped, with ordinary spelling left exactly as typed.
 
 The rest of the design credits these projects:
 
