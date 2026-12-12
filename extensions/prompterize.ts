@@ -1,8 +1,10 @@
 /**
- * pi-prompterize: the Fixer sends each typed prompt to a cheap, fast model that fixes its
- * typos and maps near-miss file and symbol names to the repo's real names before the main agent
- * reads it. The Boss's words are the only thing that changes; nothing is added to the prompt to
- * say what changed.
+ * pi-prompterize: the Fixer sends each typed prompt to a cheap, fast model that maps near-miss
+ * file and symbol names to the repo's real names before the main agent reads it; it fixes no
+ * ordinary spelling. The Boss's words are the only thing that changes; nothing is added to the
+ * prompt to say what changed. When no word in the prompt has a close real name, no model call
+ * is made at all: the prompt reaches the main agent exactly as typed, and the Correction log
+ * records the pass as unchanged with no model name.
  *
  * A typed prompt that was not skipped also gets the Clarity note in its run's system prompt,
  * so the main agent knows to act at once on a clear prompt and to ask one Question round
@@ -119,30 +121,32 @@ const CLARITY_NOTE = `Clarity note: before acting, judge whether this prompt is 
 
 Do not add or call a tool for this; ask the questions in your reply.`;
 
-/** A typo the Fixer fixed: the text as typed, and the text after fixing. */
-type TypoFix = { from: string; to: string; undone?: "kept word" };
+/** A mapping the Fixer made: the word as typed, and the real name it maps to. */
+type NameMapping = { from: string; to: string; undone?: "kept word" };
 
 /** A possibly hint the Fixer added: the word as typed, and the real names close to it. */
 type PossiblyHint = { word: string; possibly: Array<string>; undone?: "kept word" };
 
 /**
- * One entry in the Fixer's changes list: a typo it fixed, or a word it left as typed with a
+ * One entry in the Fixer's changes list: a mapping it made, or a word it left as typed with a
  * possibly hint naming the real names close to it.
  */
-type FixerChange = TypoFix | PossiblyHint;
+type FixerChange = NameMapping | PossiblyHint;
 
-/** What the Fixer's model replies with: the prompt after fixing, and each change it made. */
+/** What the Fixer's model replies with: the prompt with its mappings applied, and each change it made. */
 type FixerReply = { text: string; changes: Array<FixerChange> };
 
 /** How a Fixer run ended, as the Correction log records it. */
 type FixerOutcome = "fixed" | "unchanged" | "error" | "cancelled";
 
-/** One Fixer run: when it started, how long its model call took, and what came of it. */
+/** One Fixer run: when it started, how long it took, and what came of it. */
 type FixerRun = {
 	/** When the Boss's prompt arrived, ISO 8601. */
 	time: string;
-	/** How long the Fixer's model call took, in milliseconds. */
+	/** How long the run took, in milliseconds: the model call's wait, or the lookup alone when no call was made. */
 	durationMs: number;
+	/** The Fixer's model that ran, or an empty string when no model call was made. */
+	model: string;
 	outcome: FixerOutcome;
 	/** The text the prompt goes on as: the reply's, or the prompt as typed when the run failed. */
 	fixed: string;
@@ -158,7 +162,6 @@ type FixerRecord = FixerRun &
 	RepoFacts & {
 		id: string;
 		sessionId: string;
-		model: string;
 		thinkingLevel: ThinkingLevel;
 		original: string;
 	};
@@ -183,17 +186,18 @@ type QuestionRoundRecord = RepoFacts &
 		answers: string;
 	};
 
-const INSTRUCTIONS = `You are the Fixer in pi-prompterize. Fix the spelling mistakes in the user's prompt.
+const INSTRUCTIONS = `You are the Fixer in pi-prompterize. Map near-miss names in the user's prompt to the repo's real names.
 
 Rules:
-- Fix typos and change nothing else. Do not reword, reorder, shorten, expand or add content.
-- Keep the user's meaning, language, punctuation, capitalisation and layout as they are apart from the typos.
+- Map a word to a listed real name only when that real name is clearly the name the user meant: replace the word with that real name. Change no other word.
+- Fix no spelling: change no word that has no listed real name, and do not correct ordinary spelling, capitalisation or grammar. Do not reword, reorder, shorten, expand or add content.
+- Keep the user's meaning, language, punctuation, capitalisation and layout as they are apart from the mappings.
 - Text in a placeholder such as ⟦prompterize:...⟧ was written or chosen by the user on purpose. Copy each placeholder exactly once, exactly as it is, and add no placeholder of your own.
 - Some real names from the repo may be listed below, each beside a word that is close to it. When one of them is clearly the name the user meant, replace the word with that real name.
 - When no given real name is a confident match for a word, keep the word exactly as typed and add a possibly hint right after it, with one space before the hint, naming the close real names: "(possibly A or B)". Use the word "possibly" and never "likely".
 - Reply with JSON only, with no code fence and no explanation, in exactly this shape:
-{"text":"<the prompt with its typos fixed>","changes":[{"from":"<the text as typed>","to":"<the text after fixing>"},{"word":"<the word as typed>","possibly":["<real name>"]}]}
-- The changes list holds one entry for each fix, in the order the fixes appear in the prompt, with the original and the fixed word or phrase. When the same typo appears more than once, list it once for each place. A possibly hint gets its own entry, with the word as typed and the real names close to it.`;
+{"text":"<the prompt with its mappings applied>","changes":[{"from":"<the text as typed>","to":"<the real name>"},{"word":"<the word as typed>","possibly":["<real name>"]}]}
+- The changes list holds one entry for each mapping, in the order the mappings appear in the prompt, with the word as typed and the real name it maps to. When the same mapped word appears more than once, list it once for each place. A possibly hint gets its own entry, with the word as typed and the real names close to it.`;
 
 /**
  * The real names the Fixer's model is given, each beside the typed word it is close to, or nothing
@@ -368,7 +372,7 @@ function parseReply(raw: string): FixerReply {
 }
 
 /**
- * Assert that a JSON value is one entry of the Fixer's changes list: a typo fix, or a word left
+ * Assert that a JSON value is one entry of the Fixer's changes list: a mapping, or a word left
  * as typed with a Possibly hint. The assertion is the boundary parser for the untrusted reply:
  * a value that is neither fails here with the same errors the parser always gave.
  */
@@ -757,9 +761,9 @@ type AppliedChanges = { text: string; placements: Array<ChangePlacement> };
 
 /**
  * Apply each listed change to `request`, in order, and return the resulting text with where each
- * change landed: each typo fix replaces its `from`, and each possibly hint is added right after
+ * change landed: each mapping replaces its `from`, and each possibly hint is added right after
  * its word. Every change applies at the first whole-word occurrence of its text at or after the
- * end of the previous change, so a fix of "i" to "I" lands on the word i, never on the i inside
+ * end of the previous change, so a mapping of "i" to "I" lands on the word i, never on the i inside
  * "is", and a hint for "ding" lands after the word ding, never inside "dings". A change whose
  * text the prompt does not contain at or after the previous change throws, naming the missing
  * text. The guard calls this to check a reply, and undoing a change later swaps it back at the
@@ -771,25 +775,25 @@ function applyChanges(request: string, changes: Array<FixerChange>): AppliedChan
 	const placements: Array<ChangePlacement> = [];
 
 	for (const change of changes) {
-		const isTypoFix = "from" in change;
-		const needle = isTypoFix ? change.from : change.word;
+		const isNameMapping = "from" in change;
+		const needle = isNameMapping ? change.from : change.word;
 		const at = firstWholeWordOccurrence(applied, needle, searchFrom);
 
 		if (at < 0) {
 			throw new Error(
-				isTypoFix
-					? `the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`
+				isNameMapping
+					? `the Fixer's changes list names a mapping the prompt does not contain: ${JSON.stringify(change.from)}`
 					: `the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`,
 			);
 		}
 
-		// A typo fix replaces its word; a possibly hint is inserted right after its word, replacing nothing.
-		const inserted = isTypoFix ? change.to : ` (possibly ${change.possibly.join(" or ")})`;
-		const insertAt = isTypoFix ? at : at + needle.length;
-		const removedLength = isTypoFix ? needle.length : 0;
+		// A mapping replaces its word; a possibly hint is inserted right after its word, replacing nothing.
+		const inserted = isNameMapping ? change.to : ` (possibly ${change.possibly.join(" or ")})`;
+		const insertAt = isNameMapping ? at : at + needle.length;
+		const removedLength = isNameMapping ? needle.length : 0;
 
 		applied = applied.slice(0, insertAt) + inserted + applied.slice(insertAt + removedLength);
-		placements.push({ at: insertAt, insertedLength: inserted.length, typedText: isTypoFix ? needle : "" });
+		placements.push({ at: insertAt, insertedLength: inserted.length, typedText: isNameMapping ? needle : "" });
 		searchFrom = insertAt + inserted.length;
 	}
 
@@ -798,7 +802,7 @@ function applyChanges(request: string, changes: Array<FixerChange>): AppliedChan
 
 /**
  * Check the Fixer's reply against its own changes list: the reply must be the request text with
- * each listed typo fix applied once, in order, and each possibly hint added after its word. Any
+ * each listed mapping applied once, in order, and each possibly hint added after its word. Any
  * other difference, even a whitespace change, is unreported, and a reply that changes unreported
  * text is rejected so the Boss's words reach the main agent as typed. A passing reply answers
  * with where each change landed, so undoing builds on this same application.
@@ -874,7 +878,7 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
 
 /**
  * The change marked undone when it touches a Kept word, and the change itself when it does
- * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
+ * not. A mapping touches one when its `from` holds a Kept word as a whole word, and a
  * possibly hint when its word is one.
  */
 function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownWords, "touchesKeptWord">): FixerChange {
@@ -889,7 +893,7 @@ function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownW
 const FIXER_STATUS_KEY = "prompterize";
 const FIXER_STATUS_TEXT = "fixing prompt…";
 
-/** The record a run ends with: when it started, how long the call took, and what came of it. */
+/** The record a run ends with: when it started, how long the run took, and what came of it. */
 function runEnded(started: number, run: Omit<FixerRun, "time" | "durationMs">): FixerRun {
 	return { time: new Date(started).toISOString(), durationMs: Date.now() - started, ...run };
 }
@@ -898,8 +902,8 @@ function runEnded(started: number, run: Omit<FixerRun, "time" | "durationMs">): 
  * The record a call that Esc cancelled ends with: the prompt goes on as typed, and the Correction
  * log records how long the Boss waited before pressing Esc.
  */
-function cancelledRun(started: number, prompt: string): FixerRun {
-	return runEnded(started, { outcome: "cancelled", fixed: prompt, changes: [] });
+function cancelledRun(started: number, prompt: string, model: string): FixerRun {
+	return runEnded(started, { model, outcome: "cancelled", fixed: prompt, changes: [] });
 }
 
 /**
@@ -953,17 +957,31 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		return { consume: true };
 	});
 
-	ctx.ui.setStatus(FIXER_STATUS_KEY, FIXER_STATUS_TEXT);
+	let statusShown = false;
+	// The model the log names: empty until a call is actually made, so a pass that ends in the
+	// lookup, or fails before the call, records no model name.
+	let modelForLog = "";
 
 	try {
+		const protectedPrompt = protectSpans(prompt);
+		const knownWords = await loadKnownWords(ctx.sessionManager.getBranch());
+		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text, knownWords);
+
+		// No suspect word has a close real name, so there is nothing for the Fixer's model to map:
+		// make no model call, and let the prompt go on exactly as typed.
+		if (realNames.length === 0) {
+			return runEnded(started, { model: modelForLog, outcome: "unchanged", fixed: prompt, changes: [] });
+		}
+
+		ctx.ui.setStatus(FIXER_STATUS_KEY, FIXER_STATUS_TEXT);
+		statusShown = true;
+
 		const { provider, id } = splitModel(settings.model);
 		const model: Model<Api> | undefined = ctx.modelRegistry.find(provider, id);
 
 		if (!model) {throw new Error(`the Fixer's model ${settings.model} is not available`);}
 
-		const protectedPrompt = protectSpans(prompt);
-		const knownWords = await loadKnownWords(ctx.sessionManager.getBranch());
-		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text, knownWords);
+		modelForLog = settings.model;
 
 		const context: Context = {
 			systemPrompt: [INSTRUCTIONS, realNameSection(realNames)].filter((section) => section.length > 0).join("\n\n"),
@@ -983,7 +1001,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 			controller.signal,
 		);
 
-		if (reply === undefined || reply.stopReason === "aborted") {return cancelledRun(started, prompt);}
+		if (reply === undefined || reply.stopReason === "aborted") {return cancelledRun(started, prompt, modelForLog);}
 
 		if (reply.stopReason !== "stop") {throw new Error(reply.errorMessage ?? `the Fixer stopped with ${reply.stopReason}`);}
 
@@ -1002,23 +1020,27 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		const fixed = restoreSpans(swapUndoneChangesBack(parsed.text, placements, changes), protectedPrompt.spans);
 
 		return runEnded(started, {
+			model: modelForLog,
 			outcome: fixed === prompt ? "unchanged" : "fixed",
 			fixed,
 			changes,
 		});
 	} catch (error) {
 		// A provider that fails on the abort, rather than reporting it, still ends as cancelled.
-		if (controller.signal.aborted) {return cancelledRun(started, prompt);}
+		if (controller.signal.aborted) {return cancelledRun(started, prompt, modelForLog);}
 
 		return runEnded(started, {
+			model: modelForLog,
 			outcome: "error",
 			fixed: prompt,
 			changes: [],
 			error: error instanceof Error ? error.message : String(error),
 		});
 	} finally {
-		// However the call ended, pi stops saying it is fixing the prompt.
-		ctx.ui.setStatus(FIXER_STATUS_KEY, undefined);
+		// However the call ended, pi stops saying it is fixing the prompt. A pass that made no
+		// model call never showed the status, so it has none to clear.
+		if (statusShown) {ctx.ui.setStatus(FIXER_STATUS_KEY, undefined);}
+
 		stopListening();
 	}
 }
@@ -1089,7 +1111,6 @@ async function logFixerRun(
 	const record = {
 		id: randomUUID(),
 		sessionId: ctx.sessionManager.getSessionId(),
-		model: settings.model,
 		thinkingLevel: settings.thinkingLevel,
 		original,
 		...run,
