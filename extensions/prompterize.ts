@@ -128,12 +128,12 @@ type NameMapping = { from: string; to: string; undone?: "kept word" };
 type PossiblyHint = { word: string; possibly: Array<string>; undone?: "kept word" };
 
 /**
- * One entry in the Fixer's changes list: a typo it fixed, or a word it left as typed with a
+ * One entry in the Fixer's changes list: a mapping it made, or a word it left as typed with a
  * possibly hint naming the real names close to it.
  */
 type FixerChange = NameMapping | PossiblyHint;
 
-/** What the Fixer's model replies with: the prompt after fixing, and each change it made. */
+/** What the Fixer's model replies with: the prompt with its mappings applied, and each change it made. */
 type FixerReply = { text: string; changes: Array<FixerChange> };
 
 /** How a Fixer run ended, as the Correction log records it. */
@@ -145,7 +145,7 @@ type FixerRun = {
 	time: string;
 	/** How long the run took, in milliseconds: the model call's wait, or the lookup alone when no call was made. */
 	durationMs: number;
-	/** The Fixer's model that ran, or an empty string when no word had a close real name and no model call was made. */
+	/** The Fixer's model that ran, or an empty string when no model call was made. */
 	model: string;
 	outcome: FixerOutcome;
 	/** The text the prompt goes on as: the reply's, or the prompt as typed when the run failed. */
@@ -372,7 +372,7 @@ function parseReply(raw: string): FixerReply {
 }
 
 /**
- * Assert that a JSON value is one entry of the Fixer's changes list: a typo fix, or a word left
+ * Assert that a JSON value is one entry of the Fixer's changes list: a mapping, or a word left
  * as typed with a Possibly hint. The assertion is the boundary parser for the untrusted reply:
  * a value that is neither fails here with the same errors the parser always gave.
  */
@@ -761,9 +761,9 @@ type AppliedChanges = { text: string; placements: Array<ChangePlacement> };
 
 /**
  * Apply each listed change to `request`, in order, and return the resulting text with where each
- * change landed: each typo fix replaces its `from`, and each possibly hint is added right after
+ * change landed: each mapping replaces its `from`, and each possibly hint is added right after
  * its word. Every change applies at the first whole-word occurrence of its text at or after the
- * end of the previous change, so a fix of "i" to "I" lands on the word i, never on the i inside
+ * end of the previous change, so a mapping of "i" to "I" lands on the word i, never on the i inside
  * "is", and a hint for "ding" lands after the word ding, never inside "dings". A change whose
  * text the prompt does not contain at or after the previous change throws, naming the missing
  * text. The guard calls this to check a reply, and undoing a change later swaps it back at the
@@ -782,12 +782,12 @@ function applyChanges(request: string, changes: Array<FixerChange>): AppliedChan
 		if (at < 0) {
 			throw new Error(
 				isNameMapping
-					? `the Fixer's changes list names a typo fix the prompt does not contain: ${JSON.stringify(change.from)}`
+					? `the Fixer's changes list names a mapping the prompt does not contain: ${JSON.stringify(change.from)}`
 					: `the Fixer's changes list names a possibly hint for a word the prompt does not contain: ${JSON.stringify(change.word)}`,
 			);
 		}
 
-		// A typo fix replaces its word; a possibly hint is inserted right after its word, replacing nothing.
+		// A mapping replaces its word; a possibly hint is inserted right after its word, replacing nothing.
 		const inserted = isNameMapping ? change.to : ` (possibly ${change.possibly.join(" or ")})`;
 		const insertAt = isNameMapping ? at : at + needle.length;
 		const removedLength = isNameMapping ? needle.length : 0;
@@ -802,7 +802,7 @@ function applyChanges(request: string, changes: Array<FixerChange>): AppliedChan
 
 /**
  * Check the Fixer's reply against its own changes list: the reply must be the request text with
- * each listed typo fix applied once, in order, and each possibly hint added after its word. Any
+ * each listed mapping applied once, in order, and each possibly hint added after its word. Any
  * other difference, even a whitespace change, is unreported, and a reply that changes unreported
  * text is rejected so the Boss's words reach the main agent as typed. A passing reply answers
  * with where each change landed, so undoing builds on this same application.
@@ -878,7 +878,7 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
 
 /**
  * The change marked undone when it touches a Kept word, and the change itself when it does
- * not. A typo fix touches one when its `from` holds a Kept word as a whole word, and a
+ * not. A mapping touches one when its `from` holds a Kept word as a whole word, and a
  * possibly hint when its word is one.
  */
 function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownWords, "touchesKeptWord">): FixerChange {
@@ -893,7 +893,7 @@ function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownW
 const FIXER_STATUS_KEY = "prompterize";
 const FIXER_STATUS_TEXT = "fixing prompt…";
 
-/** The record a run ends with: when it started, how long the call took, and what came of it. */
+/** The record a run ends with: when it started, how long the run took, and what came of it. */
 function runEnded(started: number, run: Omit<FixerRun, "time" | "durationMs">): FixerRun {
 	return { time: new Date(started).toISOString(), durationMs: Date.now() - started, ...run };
 }
@@ -958,6 +958,9 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 	});
 
 	let statusShown = false;
+	// The model the log names: empty until a call is actually made, so a pass that ends in the
+	// lookup, or fails before the call, records no model name.
+	let modelForLog = "";
 
 	try {
 		const protectedPrompt = protectSpans(prompt);
@@ -966,7 +969,9 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 
 		// No suspect word has a close real name, so there is nothing for the Fixer's model to map:
 		// make no model call, and let the prompt go on exactly as typed.
-		if (realNames.length === 0) {return runEnded(started, { model: "", outcome: "unchanged", fixed: prompt, changes: [] });}
+		if (realNames.length === 0) {
+			return runEnded(started, { model: modelForLog, outcome: "unchanged", fixed: prompt, changes: [] });
+		}
 
 		ctx.ui.setStatus(FIXER_STATUS_KEY, FIXER_STATUS_TEXT);
 		statusShown = true;
@@ -975,6 +980,8 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		const model: Model<Api> | undefined = ctx.modelRegistry.find(provider, id);
 
 		if (!model) {throw new Error(`the Fixer's model ${settings.model} is not available`);}
+
+		modelForLog = settings.model;
 
 		const context: Context = {
 			systemPrompt: [INSTRUCTIONS, realNameSection(realNames)].filter((section) => section.length > 0).join("\n\n"),
@@ -994,7 +1001,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 			controller.signal,
 		);
 
-		if (reply === undefined || reply.stopReason === "aborted") {return cancelledRun(started, prompt, settings.model);}
+		if (reply === undefined || reply.stopReason === "aborted") {return cancelledRun(started, prompt, modelForLog);}
 
 		if (reply.stopReason !== "stop") {throw new Error(reply.errorMessage ?? `the Fixer stopped with ${reply.stopReason}`);}
 
@@ -1013,17 +1020,17 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		const fixed = restoreSpans(swapUndoneChangesBack(parsed.text, placements, changes), protectedPrompt.spans);
 
 		return runEnded(started, {
-			model: settings.model,
+			model: modelForLog,
 			outcome: fixed === prompt ? "unchanged" : "fixed",
 			fixed,
 			changes,
 		});
 	} catch (error) {
 		// A provider that fails on the abort, rather than reporting it, still ends as cancelled.
-		if (controller.signal.aborted) {return cancelledRun(started, prompt, settings.model);}
+		if (controller.signal.aborted) {return cancelledRun(started, prompt, modelForLog);}
 
 		return runEnded(started, {
-			model: settings.model,
+			model: modelForLog,
 			outcome: "error",
 			fixed: prompt,
 			changes: [],

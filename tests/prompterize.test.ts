@@ -32,17 +32,23 @@ const fixtureSource = (name: string): string => readFileSync(join(harvestFixture
 /** The pi session id every test runs under, so a Correction log record's sessionId has a known value. */
 const SESSION_ID = "prompterize-test-session";
 
-/** The two typo fixes that turn "pleas fix teh parser" into "Please fix the parser". */
+/** The one tracked path most mapping tests offer the Fixer, so a near-miss word has a close real name. */
+const AUTH_SESSION_PATH = "src/auth-session.ts";
+
+/** The one near-miss mapping the stubbed Fixer makes in those tests: authsesion to that tracked path. */
+const authSessionMapping = { from: "authsesion", to: AUTH_SESSION_PATH };
+
+/** Stubbed spelling fixes a Fixer model would report for "pleas fix teh parser" if it were called. */
 const parserFixes = [
 	{ from: "pleas", to: "Please" },
 	{ from: "teh", to: "the" },
 ];
 
-/** The three typo fixes that turn "pleas fix teh bug in teh parser" into "Please fix the bug in the parser", listing "teh" once for each place it appears. */
+/** Stubbed spelling fixes for "pleas fix teh bug in teh parser", listing "teh" once for each place it appears. */
 const bugFixes = [...parserFixes, { from: "teh", to: "the" }];
 
 /**
- * No typo fixes: the test provider's Fixer model given an empty list echoes the prompt it received
+ * No mappings: the test provider's Fixer model given an empty list echoes the prompt it received
  * and reports no change, so a test that is not about a fix passes the prompt through untouched.
  */
 const noSubstitutions = "[]";
@@ -583,12 +589,12 @@ function assertRejectedAsUnreported(workspace: Workspace, received: string, name
 }
 
 test("a typed prompt with a near-miss name reaches the main model mapped, its typos left as typed, with no note of what changed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh bug in teh authsesion";
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -597,14 +603,14 @@ test("a typed prompt with a near-miss name reaches the main model mapped, its ty
 	assert.equal(fixer[0].messages.at(-1), typed, "the Fixer saw the words the Boss typed");
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), fixed, "the main model received the fixed text and nothing else");
+	assert.equal(main[0].messages.at(-1), fixed, "the main model received the mapped text and nothing else");
 });
 
 test("a typed prompt carries the Clarity note, which tells the main agent when to act and when to ask", () => {
-	const workspace = makeWorkspace();
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
-	const run = runPi(workspace, "pleas fix teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
+	const run = runPi(workspace, "pleas fix teh authsesion", {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -690,7 +696,7 @@ test("a prompt sent by another extension is not sent to the Fixer and carries no
 });
 
 test("when the Fixer's model call fails, the prompt reaches the main model unchanged", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh bug in teh authsesion";
 	const run = runPi(workspace, typed, { PROMPTERIZE_TEST_FIX_FAILURE: "the Fixer's model is down" });
 	assert.equal(run.status, 0, run.stderr);
@@ -701,10 +707,10 @@ test("when the Fixer's model call fails, the prompt reaches the main model uncha
 });
 
 test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -715,10 +721,10 @@ test("the Fixer uses opencode-go/deepseek-v4.1-flash at low thinking by default"
 });
 
 test("the Fixer's model call carries the pi session's id, which opencode's providers need to route it", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -729,10 +735,10 @@ test("the Fixer's model call carries the pi session's id, which opencode's provi
 
 test("the Fixer's model and thinking level come from the prompterize settings", () => {
 	const settings = { prompterize: { fixer: { model: "opencode-go/flash", thinkingLevel: "high" } } };
-	const workspace = makeWorkspace({ settings, files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ settings, files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -761,12 +767,12 @@ test("turning the Fixer off sends typed prompts to the main model unchanged, wit
 
 test("turning the Clarity note off leaves the Fixer mapping typed prompts", () => {
 	const settings = { prompterize: { clarity: { enabled: false } } };
-	const workspace = makeWorkspace({ settings, files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ settings, files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh bug in teh authsesion";
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -778,10 +784,10 @@ test("turning the Clarity note off leaves the Fixer mapping typed prompts", () =
 });
 
 test("the Fixer's instructions tell its model to fix no spelling and change nothing else", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh authsesion check", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts check", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts check", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -834,10 +840,10 @@ const fixedWithProtectedSpans = [
 ].join("\n");
 
 /** The one mapping the test's Fixer model makes, as the from/to pair it reports back. */
-const protectedSpanFixes = JSON.stringify([{ from: "authsesion", to: "src/auth-session.ts" }]);
+const protectedSpanFixes = JSON.stringify([authSessionMapping]);
 
 test("code fences, inline code, blockquote lines, URLs, @ references and quotations reach the main model byte for byte, while the near-miss name around them is mapped and typos are left as typed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, typedWithProtectedSpans, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
@@ -854,7 +860,7 @@ test("code fences, inline code, blockquote lines, URLs, @ references and quotati
  * substitutions, and return what the Fixer's model saw and what reaches the main model.
  */
 function runTypedPrompt(typed: string, env: Record<string, string>) {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, typed, env);
 
@@ -896,7 +902,7 @@ test("text between curly double quotes reaches the Fixer's model as a placeholde
 test("an unpaired quote mark protects nothing, so the Fixer's model sees the text and its mapping lands", () => {
 	const typed = 'pleas fix teh "unclosed authsesion';
 
-	const fixes = JSON.stringify([{ from: "authsesion", to: "src/auth-session.ts" }]);
+	const fixes = JSON.stringify([authSessionMapping]);
 
 	const { fixerRequest, mainText } = runTypedPrompt(typed, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: fixes,
@@ -972,13 +978,13 @@ test("a quotation holding inline code reaches the Fixer's model as one placehold
 });
 
 test("a mapped prompt appends one Fixer record to the Correction log under XDG_DATA_HOME", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh bug in teh authsesion";
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 	const before = Date.now();
 
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 		PROMPTERIZE_TEST_FIX_DELAY_MS: "50",
 	});
 
@@ -990,7 +996,7 @@ test("a mapped prompt appends one Fixer record to the Correction log under XDG_D
 	assert.equal(record.outcome, "fixed");
 	assert.equal(record.original, typed, "the text as the Boss typed it");
 	assert.equal(record.fixed, fixed, "the text the main model received");
-	assert.deepEqual(record.changes, [{ from: "authsesion", to: "src/auth-session.ts" }], "each change the Fixer made, as a from/to pair");
+	assert.deepEqual(record.changes, [authSessionMapping], "each change the Fixer made, as a from/to pair");
 	assert.equal(record.sessionId, SESSION_ID);
 	assert.equal(record.repoPath, workspace.repo.path);
 	assert.equal(record.remote, workspace.repo.remote);
@@ -1047,13 +1053,13 @@ test("a typed prompt with typos and no close real names reaches the main model v
 });
 
 test("a Kept word is never changed by the Fixer, while the prompt's other mapping still reaches the main model", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "herdr\n");
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "herdr", to: "header" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1067,12 +1073,12 @@ test("a Kept word is never changed by the Fixer, while the prompt's other mappin
 	assert.equal(records[0].fixed, "check herdr and teh src/auth-session.ts", "the record's fixed text is what the main model received");
 	assert.deepEqual(records[0].changes, [
 		{ from: "herdr", to: "header", undone: "kept word" },
-		{ from: "authsesion", to: "src/auth-session.ts" },
+		authSessionMapping,
 	], "the herdr change is kept in the record and marked undone");
 });
 
 test("undoing a Kept word change leaves a later fix on the occurrence the Fixer changed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "herdr\n");
 
 	const run = runPi(workspace, "form herdr form authsesion", {
@@ -1081,7 +1087,7 @@ test("undoing a Kept word change leaves a later fix on the occurrence the Fixer 
 			changes: [
 				{ from: "herdr", to: "header" },
 				{ from: "form", to: "from" },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1096,18 +1102,18 @@ test("undoing a Kept word change leaves a later fix on the occurrence the Fixer 
 	assert.deepEqual(records[0].changes, [
 		{ from: "herdr", to: "header", undone: "kept word" },
 		{ from: "form", to: "from" },
-		{ from: "authsesion", to: "src/auth-session.ts" },
+		authSessionMapping,
 	], "the herdr change is marked undone and the form fix stands at its own place");
 });
 
 test("Kept word matching ignores case and ignores blank lines and # comment lines in the list", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "\n# words the Fixer never changes\n   \nHERDR\n");
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "herdr", to: "header" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1117,13 +1123,13 @@ test("Kept word matching ignores case and ignores blank lines and # comment line
 });
 
 test("a word named only in a # comment line of the Kept words list is not kept", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "# bau\n");
 
 	const run = runPi(workspace, "bau and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "bau", to: "bad" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1133,18 +1139,18 @@ test("a word named only in a # comment line of the Kept words list is not kept",
 	const records = fixerRecords(correctionLog(workspace));
 	assert.deepEqual(records[0].changes, [
 		{ from: "bau", to: "bad" },
-		{ from: "authsesion", to: "src/auth-session.ts" },
+		authSessionMapping,
 	], "no change is marked undone");
 });
 
 test("a Kept word inside a multi-word from undoes that whole change", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "claude\n");
 
 	const run = runPi(workspace, "claude bridge and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "claude bridge", to: "the bridge" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1154,12 +1160,12 @@ test("a Kept word inside a multi-word from undoes that whole change", () => {
 	const records = fixerRecords(correctionLog(workspace));
 	assert.deepEqual(records[0].changes, [
 		{ from: "claude bridge", to: "the bridge", undone: "kept word" },
-		{ from: "authsesion", to: "src/auth-session.ts" },
+		authSessionMapping,
 	], "the multi-word change is marked undone");
 });
 
 test("a possibly hint on a Kept word is undone the same way", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "herdr\n");
 	const typed = "check herdr teh authsesion";
 	const hinted = "check herdr (possibly header) teh src/auth-session.ts";
@@ -1169,7 +1175,7 @@ test("a possibly hint on a Kept word is undone the same way", () => {
 			text: hinted,
 			changes: [
 				{ word: "herdr", possibly: ["header"] },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1180,12 +1186,12 @@ test("a possibly hint on a Kept word is undone the same way", () => {
 	const records = fixerRecords(correctionLog(workspace));
 	assert.deepEqual(records[0].changes, [
 		{ word: "herdr", possibly: ["header"], undone: "kept word" },
-		{ from: "authsesion", to: "src/auth-session.ts" },
+		authSessionMapping,
 	], "the possibly hint is marked undone");
 });
 
 test("a run whose every change was undone is logged with outcome unchanged", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "herdr\n");
 	const typed = "check herdr authsesion now";
 
@@ -1203,7 +1209,7 @@ test("a run whose every change was undone is logged with outcome unchanged", () 
 });
 
 test("a possibly hint on a Kept word, with every other change undone, leaves the run unchanged", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "herdr\n");
 	const typed = "check herdr now herdr authsesion";
 
@@ -1229,12 +1235,12 @@ test("a possibly hint on a Kept word, with every other change undone, leaves the
 });
 
 test("a missing Kept words list is treated as empty and the prompt still goes on", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "herdr", to: "header" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1244,13 +1250,13 @@ test("a missing Kept words list is treated as empty and the prompt still goes on
 });
 
 test("an unreadable Kept words list is treated as empty and the prompt still goes on", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	mkdirSync(keptWordsList(workspace), { recursive: true });
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "herdr", to: "header" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1260,7 +1266,7 @@ test("an unreadable Kept words list is treated as empty and the prompt still goe
 });
 
 test("the Kept words list falls back to ~/.local/share beside the Correction log when XDG_DATA_HOME is unset", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const fallbackDir = join(workspace.home, ".local", "share", "pi-prompterize");
 	mkdirSync(fallbackDir, { recursive: true });
 	writeFileSync(join(fallbackDir, "kept-words.txt"), "herdr\n");
@@ -1269,7 +1275,7 @@ test("the Kept words list falls back to ~/.local/share beside the Correction log
 		XDG_DATA_HOME: undefined,
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 			{ from: "herdr", to: "header" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		]),
 	});
 
@@ -1281,26 +1287,26 @@ test("the Kept words list falls back to ~/.local/share beside the Correction log
 });
 
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {
-	const workspace = makeWorkspace();
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
-	const first = runPi(workspace, "pleas fix teh parser", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the parser", changes: parserFixes }),
+	const first = runPi(workspace, "pleas fix teh authsesion parser", {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts parser", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(first.status, 0, first.stderr);
 
-	const second = runPi(workspace, "pleas fix teh reader", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "Please fix the reader", changes: parserFixes }),
+	const second = runPi(workspace, "pleas fix teh authsesion reader", {
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts reader", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(second.status, 0, second.stderr);
 	const records = fixerRecords(correctionLog(workspace));
 	const originals = records.map((record) => record.original);
-	assert.deepEqual(originals, ["pleas fix teh parser", "pleas fix teh reader"]);
+	assert.deepEqual(originals, ["pleas fix teh authsesion parser", "pleas fix teh authsesion reader"]);
 });
 
 test("a failed Fixer call is logged with outcome error and the error's message", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
 		PROMPTERIZE_TEST_FIX_FAILURE: "the Fixer's model is down",
@@ -1314,11 +1320,11 @@ test("a failed Fixer call is logged with outcome error and the error's message",
 });
 
 test("the Correction log falls back to ~/.local/share when XDG_DATA_HOME is unset", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
 		XDG_DATA_HOME: undefined,
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -1345,11 +1351,11 @@ test("a skipped prompt and a slash command are not logged", () => {
 });
 
 test("a repo with no git remote logs the remote as empty and lets the mapped prompt through", () => {
-	const workspace = makeWorkspace({ remote: null, files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ remote: null, files: [AUTH_SESSION_PATH] });
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -1362,14 +1368,14 @@ test("a repo with no git remote logs the remote as empty and lets the mapped pro
 });
 
 test("a Correction log that cannot be written leaves the prompt to go on", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const blocked = join(workspace.dir, "blocked-data-home");
 	writeFileSync(blocked, "a file where the data home's folder should be\n");
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 
 	const run = runPi(workspace, "pleas fix teh bug in teh authsesion", {
 		XDG_DATA_HOME: blocked,
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -1379,7 +1385,7 @@ test("a Correction log that cannot be written leaves the prompt to go on", () =>
 });
 
 test("the Fixer's model sees a placeholder in place of each protected span and never the span itself", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const run = runPi(workspace, typedWithProtectedSpans, {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes,
@@ -1407,7 +1413,7 @@ test("the Fixer's model sees a placeholder in place of each protected span and n
 });
 
 test("each request gets placeholders of its own, so a reply can only ever answer the prompt it was made for", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const first = runPi(workspace, typedWithProtectedSpans, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes });
 	assert.equal(first.status, 0, first.stderr);
 	const second = runPi(workspace, typedWithProtectedSpans, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes });
@@ -1434,7 +1440,7 @@ const placeholderRejectionPrompts = [
 for (const { mutation, verb } of placeholderMishandlings) {
 	for (const { label, typed } of placeholderRejectionPrompts) {
 		test(`a Fixer reply that ${verb} ${label} is rejected, so the prompt goes on as typed and the Correction log records error`, () => {
-			const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+			const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 			const run = runPi(workspace, typed, {
 				PROMPTERIZE_TEST_FIX_PLACEHOLDER_MUTATION: mutation,
@@ -1486,7 +1492,7 @@ const quoteWithLongReply = `Responding to:
 My response:`;
 
 test("a reply that drops a pi-quote-clipboard line its changes list does not name is rejected, so the prompt reaches the main model as built", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = `${quoteWithEmptyResponse} authsesion`;
 
 	const run = runPi(workspace, typed, {
@@ -1499,7 +1505,7 @@ test("a reply that drops a pi-quote-clipboard line its changes list does not nam
 });
 
 test("a reply that drops the Responding to: label from a long pi-quote-clipboard prompt is rejected the same way", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = `${quoteWithLongReply} authsesion`;
 
 	const run = runPi(workspace, typed, {
@@ -1528,7 +1534,7 @@ test("a pi-quote-clipboard prompt the Fixer returns unchanged reaches the main m
 });
 
 test("a pi-quote-clipboard prompt with a reply typed after My response: is mapped when its changes list names the mapping", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: pleas fix teh authsesion'].join("\n");
 	const fixed = ['Responding to:', '> "renders outside the quote. Updating"', '', 'My response: pleas fix teh src/auth-session.ts'].join("\n");
 	const run = runPi(workspace, typed, { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: protectedSpanFixes });
@@ -1542,11 +1548,11 @@ test("a pi-quote-clipboard prompt with a reply typed after My response: is mappe
 });
 
 test("a reply that deletes a line its changes list does not name is rejected, so the prompt reaches the main model as typed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh authsesion\nand keep the reader";
 
 	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+		PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh src/auth-session.ts", changes: [authSessionMapping] }),
 	});
 
 	assert.equal(run.status, 0, run.stderr);
@@ -1554,7 +1560,7 @@ test("a reply that deletes a line its changes list does not name is rejected, so
 });
 
 test("a reply whose only difference is an unlisted whitespace change is rejected, so the prompt reaches the main model as typed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh authsesion";
 
 	const run = runPi(workspace, typed, {
@@ -1566,7 +1572,7 @@ test("a reply whose only difference is an unlisted whitespace change is rejected
 });
 
 test("fixing i to I in \"is it i who\" reaches the main model as \"is it I who\" with outcome fixed", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "is it i who authsesion";
 	const fixed = "is it I who src/auth-session.ts";
 
@@ -1575,7 +1581,7 @@ test("fixing i to I in \"is it i who\" reaches the main model as \"is it I who\"
 			text: fixed,
 			changes: [
 				{ from: "i", to: "I" },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1591,7 +1597,7 @@ test("fixing i to I in \"is it i who\" reaches the main model as \"is it I who\"
 });
 
 test("a possibly hint for ding lands after the whole word ding, never inside dings", () => {
-	const workspace = makeWorkspace({ files: ["extensions/ding.ts", "src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: ["extensions/ding.ts", AUTH_SESSION_PATH] });
 	const typed = "fix the dings and the ding file authsesion";
 	const hinted = "fix the dings and the ding (possibly extensions/ding.ts) file src/auth-session.ts";
 
@@ -1600,7 +1606,7 @@ test("a possibly hint for ding lands after the whole word ding, never inside din
 			text: hinted,
 			changes: [
 				{ word: "ding", possibly: ["extensions/ding.ts"] },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1615,7 +1621,7 @@ test("a possibly hint for ding lands after the whole word ding, never inside din
 });
 
 test("each mapping applies at or after the end of the previous change", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "a b authsesion";
 	const fixed = "b c src/auth-session.ts";
 
@@ -1625,7 +1631,7 @@ test("each mapping applies at or after the end of the previous change", () => {
 			changes: [
 				{ from: "a", to: "b" },
 				{ from: "b", to: "c" },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1640,7 +1646,7 @@ test("each mapping applies at or after the end of the previous change", () => {
 });
 
 test("a fix for i lands on the whole word i beside a letter held in two UTF-16 units, never on the i touching it", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	// U+10348 is a Gothic letter: one character, held in two UTF-16 units, so an i beside it is inside a word.
 	const astralLetter = "\u{10348}";
 	const typed = `${astralLetter}i i${astralLetter} i who authsesion`;
@@ -1651,7 +1657,7 @@ test("a fix for i lands on the whole word i beside a letter held in two UTF-16 u
 			text: fixed,
 			changes: [
 				{ from: "i", to: "I" },
-				{ from: "authsesion", to: "src/auth-session.ts" },
+				authSessionMapping,
 			],
 		}),
 	});
@@ -1676,7 +1682,7 @@ const linesBeside = (system: string, word: string, name: string): Array<string> 
 	system.split("\n").filter((line) => line.includes(word) && line.includes(name));
 
 test("matching real names ignores case, underscores, hyphens and dots and tolerates small spelling errors", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "fix authsession, Auth.Session, auth_sesion and src/auth-sesion.ts please";
 
 	const run = runPi(workspace, typed, {
@@ -1692,7 +1698,7 @@ test("matching real names ignores case, underscores, hyphens and dots and tolera
 	// capitals, auth_sesion an underscore and a missing s, and src/auth-sesion.ts a missing s.
 	for (const word of ["authsession", "Auth.Session", "auth_sesion", "src/auth-sesion.ts"]) {
 		assert.equal(
-			linesBeside(fixer[0].system, word, "src/auth-session.ts").length,
+			linesBeside(fixer[0].system, word, AUTH_SESSION_PATH).length,
 			1,
 			`the Fixer's model saw ${word} beside the real name src/auth-session.ts`,
 		);
@@ -1700,7 +1706,7 @@ test("matching real names ignores case, underscores, hyphens and dots and tolera
 });
 
 test("the Fixer's model request carries only the close real names, never the whole file list and never the conversation", () => {
-	const files = ["src/auth-session.ts", "src/unrelated-widget.ts", "docs/notes.md"];
+	const files = [AUTH_SESSION_PATH, "src/unrelated-widget.ts", "docs/notes.md"];
 	const workspace = makeWorkspace({ files });
 	const typed = "fix the authsession check";
 
@@ -1711,10 +1717,10 @@ test("the Fixer's model request carries only the close real names, never the who
 	assert.equal(run.status, 0, run.stderr);
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
-	assert.equal(linesBeside(fixer[0].system, "authsession", "src/auth-session.ts").length, 1, "the close real name is given to the Fixer's model");
+	assert.equal(linesBeside(fixer[0].system, "authsession", AUTH_SESSION_PATH).length, 1, "the close real name is given to the Fixer's model");
 
 	for (const name of ["README.md", ...files]) {
-		if (name === "src/auth-session.ts") {continue;}
+		if (name === AUTH_SESSION_PATH) {continue;}
 
 		assert.equal(fixer[0].system.includes(name), false, `a real name no typed word is close to stays out of the request: ${name}`);
 	}
@@ -1723,14 +1729,14 @@ test("the Fixer's model request carries only the close real names, never the who
 });
 
 test("a misspelled file path in a typed prompt reaches the main model as the real tracked path", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts", "src/parser.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH, "src/parser.ts"] });
 	const typed = "pleas fix the bug in src/auth-sesion.ts";
 	const fixed = "pleas fix the bug in src/auth-session.ts";
 
 	const run = runPi(workspace, typed, {
 		PROMPTERIZE_TEST_FIX: JSON.stringify({
 			text: fixed,
-			changes: [{ from: "src/auth-sesion.ts", to: "src/auth-session.ts" }],
+			changes: [{ from: "src/auth-sesion.ts", to: AUTH_SESSION_PATH }],
 		}),
 	});
 
@@ -1738,7 +1744,7 @@ test("a misspelled file path in a typed prompt reaches the main model as the rea
 	const fixer = reached(workspace, "opencode-go");
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
 	assert.equal(
-		linesBeside(fixer[0].system, "src/auth-sesion.ts", "src/auth-session.ts").length,
+		linesBeside(fixer[0].system, "src/auth-sesion.ts", AUTH_SESSION_PATH).length,
 		1,
 		"the tracked path is given to the Fixer's model as the real name for the misspelled one",
 	);
@@ -1748,7 +1754,7 @@ test("a misspelled file path in a typed prompt reaches the main model as the rea
 });
 
 /** The two real names a word with no confident match is close to, as the test's Fixer model names them. */
-const closeAuthNames = ["src/auth-session.ts", "src/auth-sessions.ts"];
+const closeAuthNames = [AUTH_SESSION_PATH, "src/auth-sessions.ts"];
 
 test("a word with several close matches and no confident one reaches the main model unchanged and followed by a possibly hint", () => {
 	const workspace = makeWorkspace({ files: closeAuthNames });
@@ -1798,7 +1804,7 @@ test("each change and each possibly hint, with its matches, appears in the Fixer
 });
 
 test("the Fixer's instructions tell its model to map a confidently meant word to its real name and otherwise to use a possibly hint, never likely", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "check the authsession flow";
 
 	const run = runPi(workspace, typed, {
@@ -2042,30 +2048,30 @@ test("a session in a folder outside a git repo does not scan it for declarations
 });
 
 test("a repo with no declarations still offers git's tracked paths", () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const system = fixerSystemFor(workspace, "check authsesion");
 	assert.equal(
 		namesBeside(system, "authsesion")[0],
-		"src/auth-session.ts",
+		AUTH_SESSION_PATH,
 		"the tracked path is offered when the harvest finds nothing",
 	);
 });
 
 test("an ordinary English word in the Dictionary is not looked up among real names, while a misspelt name still is", () => {
-	const workspace = makeWorkspace({ files: ["SKILL.md", "src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: ["SKILL.md", AUTH_SESSION_PATH] });
 	const system = fixerSystemFor(workspace, "Still check authsesion please");
 
 	assert.deepEqual(namesBeside(system, "Still"), [], "Still is in the Dictionary, so no real name is looked up for it");
 	assert.equal(system.includes("SKILL.md"), false, "SKILL.md is close to still, so it reached the Fixer's model only through that lookup");
 	assert.equal(
-		linesBeside(system, "authsesion", "src/auth-session.ts").length,
+		linesBeside(system, "authsesion", AUTH_SESSION_PATH).length,
 		1,
 		"authsesion is no Dictionary word, so src/auth-session.ts is still offered for it",
 	);
 });
 
 test("an ordinary English word at the end of a sentence is not looked up among real names", () => {
-	const workspace = makeWorkspace({ files: ["SKILL.md", "players.py", "src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: ["SKILL.md", "players.py", AUTH_SESSION_PATH] });
 	const system = fixerSystemFor(workspace, "update the players. is it still authsesion.");
 
 	assert.deepEqual(namesBeside(system, "players"), [], "players at the end of a sentence is in the Dictionary, so no real name is looked up for it");
@@ -2075,7 +2081,7 @@ test("an ordinary English word at the end of a sentence is not looked up among r
 });
 
 test("a Kept word is never looked up among real names", () => {
-	const workspace = makeWorkspace({ files: ["CLAUDE.md", "src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: ["CLAUDE.md", AUTH_SESSION_PATH] });
 	writeKeptWords(workspace, "claude\n");
 	const system = fixerSystemFor(workspace, "when is claude usage back authsesion");
 
@@ -2084,7 +2090,7 @@ test("a Kept word is never looked up among real names", () => {
 });
 
 test("a word that looks like a path or symbol is still looked up among real names", () => {
-	const workspace = makeWorkspace({ files: ["SKILL.md", "src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: ["SKILL.md", AUTH_SESSION_PATH] });
 	const system = fixerSystemFor(workspace, "check sTill Auth.Session auth_sesion and src/auth-sesion.ts please");
 
 	// sTill carries a capital after its first letter, Auth.Session a dot and capitals, auth_sesion an
@@ -2092,9 +2098,9 @@ test("a word that looks like a path or symbol is still looked up among real name
 	// looked up as the plain Dictionary word still or as a whole Dictionary word at all.
 	const symbolLikeWords: Array<[string, string]> = [
 		["sTill", "SKILL.md"],
-		["Auth.Session", "src/auth-session.ts"],
-		["auth_sesion", "src/auth-session.ts"],
-		["src/auth-sesion.ts", "src/auth-session.ts"],
+		["Auth.Session", AUTH_SESSION_PATH],
+		["auth_sesion", AUTH_SESSION_PATH],
+		["src/auth-sesion.ts", AUTH_SESSION_PATH],
 	];
 
 	for (const [word, name] of symbolLikeWords) {
@@ -2104,7 +2110,7 @@ test("a word that looks like a path or symbol is still looked up among real name
 
 test("a harvest that cannot run falls back to git's tracked paths, and the fixed prompt still reaches the main model", () => {
 	const workspace = makeWorkspace({
-		files: ["src/auth-session.ts"],
+		files: [AUTH_SESSION_PATH],
 		sources: { "src/session-store.ts": "export function renewSessionToken(): string {\n\treturn \"token\";\n}\n" },
 	});
 
@@ -2125,7 +2131,7 @@ test("a harvest that cannot run falls back to git's tracked paths, and the fixed
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
 	assert.equal(
 		namesBeside(fixer[0].system, "authsesion")[0],
-		"src/auth-session.ts",
+		AUTH_SESSION_PATH,
 		"git's tracked path is still offered",
 	);
 	assert.equal(fixer[0].system.includes("renewSessionToken"), false, "a harvest that failed offers no symbol");
@@ -2135,7 +2141,7 @@ test("a harvest that cannot run falls back to git's tracked paths, and the fixed
 
 test("a path from git and a declaration harvested from a file are offered in the same request", () => {
 	const workspace = makeWorkspace({
-		files: ["src/auth-session.ts"],
+		files: [AUTH_SESSION_PATH],
 		sources: { "src/token-store.ts": "export function refreshAuthToken(): string {\n\treturn \"token\";\n}\n" },
 	});
 
@@ -2154,7 +2160,7 @@ test("a path from git and a declaration harvested from a file are offered in the
 	assert.equal(fixer.length, 1, "the typed prompt reached the Fixer's model");
 	assert.equal(
 		namesBeside(fixer[0].system, "authsesion")[0],
-		"src/auth-session.ts",
+		AUTH_SESSION_PATH,
 		"the tracked path is offered for the word close to it",
 	);
 	assert.equal(
@@ -2437,11 +2443,11 @@ async function runInteractiveSession(
 }
 
 test("pi shows the fixing prompt… status while the Fixer's model call runs and clears it when the call succeeds", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh authsesion", {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: "pleas fix teh bug in teh src/auth-session.ts", changes: [authSessionMapping] }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "150",
 		},
 		duringFixer: (running) => {
@@ -2465,7 +2471,7 @@ test("pi shows the fixing prompt… status while the Fixer's model call runs and
 });
 
 test("pi clears the fixing prompt… status when the Fixer's model call fails", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh authsesion", {
 		env: {
@@ -2481,7 +2487,7 @@ test("pi clears the fixing prompt… status when the Fixer's model call fails", 
 });
 
 test("pi clears the fixing prompt… status when Esc cancels the Fixer's model call", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 
 	const tui = await runInteractiveSession(workspace, "pleas fix teh bug in teh authsesion", {
 		env: {
@@ -2498,7 +2504,7 @@ test("pi clears the fixing prompt… status when Esc cancels the Fixer's model c
 });
 
 test("Esc during the Fixer's model call sends the original prompt to the main model and the Correction log records cancelled with the time waited", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const typed = "pleas fix teh bug in teh authsesion";
 	await runInteractiveSession(workspace, typed, {
 		env: {
@@ -2526,11 +2532,11 @@ test("Esc during the Fixer's model call sends the original prompt to the main mo
 });
 
 test("a Fixer call longer than three seconds is still waited for, and its mapping reaches the main model", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	const fixed = "pleas fix teh bug in teh src/auth-session.ts";
 	await runInteractiveSession(workspace, "pleas fix teh bug in teh authsesion", {
 		env: {
-			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [{ from: "authsesion", to: "src/auth-session.ts" }] }),
+			PROMPTERIZE_TEST_FIX: JSON.stringify({ text: fixed, changes: [authSessionMapping] }),
 			PROMPTERIZE_TEST_FIX_DELAY_MS: "3200",
 		},
 	});
@@ -2652,7 +2658,7 @@ test("an agent reply with no Question round adds no Question round record", asyn
  */
 
 test("a word the main agent wrote earlier in the same session counts as a Kept word, so the change to it is logged undone", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	await runInteractiveSession(workspace, ["check teh parser", "check zorbix and teh authsesion"], {
 		promptEnvs: [
 			{
@@ -2663,7 +2669,7 @@ test("a word the main agent wrote earlier in the same session counts as a Kept w
 				PROMPTERIZE_TEST_REPLY: "done",
 				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 					{ from: "zorbix", to: "orbit" },
-					{ from: "authsesion", to: "src/auth-session.ts" },
+					authSessionMapping,
 				]),
 			},
 		],
@@ -2676,7 +2682,7 @@ test("a word the main agent wrote earlier in the same session counts as a Kept w
 		records[1].changes,
 		[
 			{ from: "zorbix", to: "orbit", undone: "kept word" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		],
 		"the zorbix change is logged undone and the mapping stands",
 	);
@@ -2684,7 +2690,7 @@ test("a word the main agent wrote earlier in the same session counts as a Kept w
 });
 
 test("a word that appears only in the Boss's earlier prompts does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	await runInteractiveSession(workspace, ["check bossixword teh parser", "check bossixword and teh authsesion"], {
 		promptEnvs: [
 			{
@@ -2695,7 +2701,7 @@ test("a word that appears only in the Boss's earlier prompts does not count as a
 				PROMPTERIZE_TEST_REPLY: "done",
 				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 					{ from: "bossixword", to: "orbit" },
-					{ from: "authsesion", to: "src/auth-session.ts" },
+					authSessionMapping,
 				]),
 			},
 		],
@@ -2707,14 +2713,14 @@ test("a word that appears only in the Boss's earlier prompts does not count as a
 		records.at(-1)?.changes,
 		[
 			{ from: "bossixword", to: "orbit" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		],
 		"neither change is logged undone",
 	);
 });
 
 test("a Dictionary word the agent wrote, such as form, does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	await runInteractiveSession(workspace, ["check teh parser", "check form teh authsesion"], {
 		promptEnvs: [
 			{
@@ -2725,7 +2731,7 @@ test("a Dictionary word the agent wrote, such as form, does not count as a Kept 
 				PROMPTERIZE_TEST_REPLY: "done",
 				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 					{ from: "form", to: "from" },
-					{ from: "authsesion", to: "src/auth-session.ts" },
+					authSessionMapping,
 				]),
 			},
 		],
@@ -2737,14 +2743,14 @@ test("a Dictionary word the agent wrote, such as form, does not count as a Kept 
 		records.at(-1)?.changes,
 		[
 			{ from: "form", to: "from" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		],
 		"neither change is logged undone",
 	);
 });
 
 test("a word in the arguments of a tool call the agent made earlier in the session counts as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	await runInteractiveSession(workspace, ["check teh parser", "check argwordtool and teh authsesion"], {
 		promptEnvs: [
 			{
@@ -2757,7 +2763,7 @@ test("a word in the arguments of a tool call the agent made earlier in the sessi
 				PROMPTERIZE_TEST_REPLY: "done",
 				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 					{ from: "argwordtool", to: "orbit" },
-					{ from: "authsesion", to: "src/auth-session.ts" },
+					authSessionMapping,
 				]),
 				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
 			},
@@ -2770,14 +2776,14 @@ test("a word in the arguments of a tool call the agent made earlier in the sessi
 		records.at(-1)?.changes,
 		[
 			{ from: "argwordtool", to: "orbit", undone: "kept word" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		],
 		"the tool argument word's change is logged undone and the mapping stands",
 	);
 });
 
 test("a word that appears only in a tool result does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: ["src/auth-session.ts"] });
+	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
 	await runInteractiveSession(workspace, ["check teh parser", "check resultwordtool and teh authsesion"], {
 		promptEnvs: [
 			{
@@ -2790,7 +2796,7 @@ test("a word that appears only in a tool result does not count as a Kept word", 
 				PROMPTERIZE_TEST_REPLY: "done",
 				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
 					{ from: "resultwordtool", to: "orbit" },
-					{ from: "authsesion", to: "src/auth-session.ts" },
+					authSessionMapping,
 				]),
 				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
 			},
@@ -2807,7 +2813,7 @@ test("a word that appears only in a tool result does not count as a Kept word", 
 		records.at(-1)?.changes,
 		[
 			{ from: "resultwordtool", to: "orbit" },
-			{ from: "authsesion", to: "src/auth-session.ts" },
+			authSessionMapping,
 		],
 		"neither change is logged undone",
 	);
