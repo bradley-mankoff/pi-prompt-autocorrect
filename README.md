@@ -80,8 +80,9 @@ Every mapping and every possibly hint, with its close matches, is listed in the 
 and lands in the Correction log. When no word in the prompt has a close real name, there is
 nothing to map: the Fixer makes no model call, the prompt reaches the main agent exactly as
 typed - typos and all, which the main agent reads for itself - and the Correction log records
-the pass as `unchanged` with no model name. Real-name lookup lives in `extensions/real-names.ts`; a repo
-with no ripgrep, or a failing one, falls back to git's files alone, so no failure holds up a prompt.
+the pass as `unchanged` with no model name. Real-name lookup lives in
+`extensions/real-names.ts`; a repo with no ripgrep, or a failing one, falls back to git's files
+alone, so no failure holds up a prompt.
 
 ### Protected spans
 

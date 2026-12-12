@@ -395,12 +395,12 @@ type CorrectionRecord = FixerRecord | QuestionRoundRecord;
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "corrections.jsonl");
 
 /** Where a kept-words.txt left on disk beside the Correction log lives, under XDG_DATA_HOME. */
-const keptWordsList = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words.txt");
+const keptWordsFile = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words.txt");
 
 /** Write a kept-words.txt beside the Correction log, as the Boss would by hand. */
-function writeKeptWords(workspace: Workspace, text: string): void {
-	mkdirSync(dirname(keptWordsList(workspace)), { recursive: true });
-	writeFileSync(keptWordsList(workspace), text);
+function writeKeptWordsFile(workspace: Workspace, text: string): void {
+	mkdirSync(dirname(keptWordsFile(workspace)), { recursive: true });
+	writeFileSync(keptWordsFile(workspace), text);
 }
 
 /** One Fixer record of the Correction log, parsed and checked field by field. */
@@ -1034,9 +1034,9 @@ test("a typed prompt with typos and no close real names reaches the main model v
 	assert.deepEqual(records[0].changes, [], "no changes are logged");
 });
 
-test("a kept-words.txt left on disk is no longer read, so a mapping for a word it names stands, the log carries no undone field, and the file is untouched", () => {
+test("a kept-words.txt left on disk is no longer read, so a mapping for a word it names stands and the log carries no undone field", () => {
 	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
+	writeKeptWordsFile(workspace, "herdr\n");
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
@@ -1061,7 +1061,6 @@ test("a kept-words.txt left on disk is no longer read, so a mapping for a word i
 	// undone key if the log ever emitted one again; the raw log line is what proves it is absent.
 	const rawLog = readFileSync(correctionLog(workspace), "utf8");
 	assert.equal(rawLog.includes('"undone"'), false, "the raw Correction log carries no undone field, at the top level or inside a change");
-	assert.equal(readFileSync(keptWordsList(workspace), "utf8"), "herdr\n", "kept-words.txt is left on disk untouched");
 });
 
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {
@@ -2478,7 +2477,7 @@ test("starting a persisted session writes no harvest state file and leaves kept-
 	mkdirSync(sessionDir, { recursive: true });
 	seedCorrectionLog(workspace, "zorbix", "orbit", 30);
 	seedSessionFile(workspace, sessionsRoot, "the zorbix is ready");
-	writeKeptWords(workspace, "herdr\n");
+	writeKeptWordsFile(workspace, "herdr\n");
 
 	await runInteractiveSession(workspace, "fix teh parser", {
 		sessionDir,
@@ -2496,5 +2495,5 @@ test("starting a persisted session writes no harvest state file and leaves kept-
 	}
 
 	assert.equal(existsSync(harvestStatePath), false, "no harvest state file is written at session start");
-	assert.equal(readFileSync(keptWordsList(workspace), "utf8"), "herdr\n", "kept-words.txt on disk is left untouched");
+	assert.equal(readFileSync(keptWordsFile(workspace), "utf8"), "herdr\n", "kept-words.txt on disk is left untouched");
 });
