@@ -27,17 +27,17 @@
  * finds the file it names.
  *
  * An ordinary English word is never compared with real names at all: a suspect word in the
- * Dictionary, or a Kept word, is skipped before any comparison, so "still" is not offered SKILL.md
- * and "claude" is never turned into CLAUDE.md, even when the word ends a sentence and carries its
- * full stop. A word that looks like a path or symbol - holding a dot inside it, a slash or an
- * underscore, or a capital after its first letter - is still looked up, because such a word is
- * never in the Dictionary as typed. A misspelt name such as authsesion is in neither the Dictionary
- * nor the Kept words list, so it still finds src/auth-session.ts.
+ * Dictionary is skipped before any comparison, so "still" is not offered SKILL.md and "claude" is
+ * never turned into CLAUDE.md, even when the word ends a sentence and carries its full stop. A
+ * word that looks like a path or symbol - holding a dot inside it, a slash or an underscore, or a
+ * capital after its first letter - is still looked up, because such a word is never in the
+ * Dictionary as typed. A misspelt name such as authsesion is not in the Dictionary, so it still
+ * finds src/auth-session.ts.
  */
 import { readFileSync } from "node:fs";
 import { join } from "node:path";
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import type { KnownWords } from "./known-words.ts";
+import { isInDictionary } from "./dictionary.ts";
 
 /** One word from the prompt that looks like a path or symbol, with the real names close to it. */
 export type RealNameMatch = { word: string; names: Array<string> };
@@ -150,9 +150,8 @@ export async function closeRealNames(
 	pi: ExtensionAPI,
 	cwd: string,
 	text: string,
-	knownWords: KnownWords,
 ): Promise<Array<RealNameMatch>> {
-	const words = suspectWords(text).filter((word) => !skipsRealNameLookup(word, knownWords));
+	const words = suspectWords(text).filter((word) => !skipsRealNameLookup(word));
 
 	if (words.length === 0) {return [];}
 
@@ -507,15 +506,13 @@ function suspectWords(text: string): Array<string> {
 }
 
 /**
- * Whether `word` is never looked up among real names: a Kept word always, and a word in the
- * Dictionary unless it looks like a path or symbol, which the Dictionary never holds as typed.
+ * Whether `word` is never looked up among real names: a word in the Dictionary, unless it looks
+ * like a path or symbol, which the Dictionary never holds as typed.
  */
-function skipsRealNameLookup(word: string, knownWords: Pick<KnownWords, "isKeptWord" | "isInDictionary">): boolean {
-	if (knownWords.isKeptWord(word)) {return true;}
-
+function skipsRealNameLookup(word: string): boolean {
 	if (looksLikePathOrSymbol(word)) {return false;}
 
-	return knownWords.isInDictionary(word);
+	return isInDictionary(word);
 }
 
 /** Whether `word` looks like a path or a symbol: a dot inside it, a slash, an underscore, or a

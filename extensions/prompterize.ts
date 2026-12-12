@@ -23,22 +23,9 @@
  * fix applied once, in order, and each possibly hint added after its word. Anything else, even an
  * unreported whitespace change, is rejected the same way.
  *
- * After the guard passes, the extension undoes each change that touches a Kept word (see
- * `./known-words.ts`) — a word on the Kept words list, or a word the main agent wrote earlier
- * in this session that is not in the Dictionary — keeping the reply's other changes: the text
- * the main agent receives is built from the checked text by swapping each undone change back
- * to its typed text at the place the guard's application recorded for it, and the Correction
- * log marks each Undone change with `"undone": "kept word"`.
- *
  * While the Fixer's model runs, pi's status line shows "fixing prompt…", and Esc aborts the call.
  * The prompt then goes on as typed and the Correction log records the run as cancelled with the
  * time waited. The status is cleared however the call ends.
- *
- * When a pi session starts, the Weekly harvest may run in the background (see
- * `./weekly-harvest.ts`): it is launched here without awaiting it, with this pi's sessions root
- * and the Kept words list's path captured now, so it never delays a prompt and a failed harvest
- * costs nothing. A pi with no session folder to read -- an in-memory session -- has no sessions
- * root, so no harvest runs for it.
  *
  * The seam is the real pi session (see tests/prompterize.test.ts): this file wires pi's
  * `input`, `before_agent_start` and `agent_end` events to the Fixer, the Clarity note and the
@@ -48,14 +35,12 @@
  */
 import { randomBytes, randomUUID } from "node:crypto";
 import { appendFile, mkdir } from "node:fs/promises";
+import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import type { Api, Context, Model } from "@earendil-works/pi-ai";
 import { closeRealNames } from './real-names.ts';
 import type { RealNameMatch } from './real-names.ts';
-import { keptWordsListPath, loadKnownWords } from './known-words.ts';
-import type { KnownWords } from './known-words.ts';
-import { runWeeklyHarvest } from './weekly-harvest.ts';
 
 /** The thinking levels pi offers, as the prompterize settings accept them. */
 type ThinkingLevel = "off" | "minimal" | "low" | "medium" | "high" | "xhigh" | "max";
@@ -122,10 +107,10 @@ const CLARITY_NOTE = `Clarity note: before acting, judge whether this prompt is 
 Do not add or call a tool for this; ask the questions in your reply.`;
 
 /** A mapping the Fixer made: the word as typed, and the real name it maps to. */
-type NameMapping = { from: string; to: string; undone?: "kept word" };
+type NameMapping = { from: string; to: string };
 
 /** A possibly hint the Fixer added: the word as typed, and the real names close to it. */
-type PossiblyHint = { word: string; possibly: Array<string>; undone?: "kept word" };
+type PossiblyHint = { word: string; possibly: Array<string> };
 
 /**
  * One entry in the Fixer's changes list: a mapping it made, or a word it left as typed with a
@@ -753,26 +738,17 @@ function firstWholeWordOccurrence(text: string, needle: string, fromIndex: numbe
 	return -1;
 }
 
-/** Where one change landed when the changes were applied: where its inserted text starts in the applied text, how long that inserted text is, and the typed text it stands in for (nothing for a possibly hint, which replaces nothing). */
-type ChangePlacement = { at: number; insertedLength: number; typedText: string };
-
-/** The text with every listed change applied, and where each change landed in it. */
-type AppliedChanges = { text: string; placements: Array<ChangePlacement> };
-
 /**
- * Apply each listed change to `request`, in order, and return the resulting text with where each
- * change landed: each mapping replaces its `from`, and each possibly hint is added right after
- * its word. Every change applies at the first whole-word occurrence of its text at or after the
- * end of the previous change, so a mapping of "i" to "I" lands on the word i, never on the i inside
- * "is", and a hint for "ding" lands after the word ding, never inside "dings". A change whose
- * text the prompt does not contain at or after the previous change throws, naming the missing
- * text. The guard calls this to check a reply, and undoing a change later swaps it back at the
- * place recorded here, so the two can never disagree about where a change lands.
+ * Apply each listed change to `request`, in order, and return the resulting text: each mapping
+ * replaces its `from`, and each possibly hint is added right after its word. Every change
+ * applies at the first whole-word occurrence of its text at or after the end of the previous
+ * change, so a mapping of "i" to "I" lands on the word i, never on the i inside "is", and a hint
+ * for "ding" lands after the word ding, never inside "dings". A change whose text the prompt
+ * does not contain at or after the previous change throws, naming the missing text.
  */
-function applyChanges(request: string, changes: Array<FixerChange>): AppliedChanges {
+function applyChanges(request: string, changes: Array<FixerChange>): string {
 	let applied = request;
 	let searchFrom = 0;
-	const placements: Array<ChangePlacement> = [];
 
 	for (const change of changes) {
 		const isNameMapping = "from" in change;
@@ -793,53 +769,27 @@ function applyChanges(request: string, changes: Array<FixerChange>): AppliedChan
 		const removedLength = isNameMapping ? needle.length : 0;
 
 		applied = applied.slice(0, insertAt) + inserted + applied.slice(insertAt + removedLength);
-		placements.push({ at: insertAt, insertedLength: inserted.length, typedText: isNameMapping ? needle : "" });
 		searchFrom = insertAt + inserted.length;
 	}
 
-	return { text: applied, placements };
+	return applied;
 }
 
 /**
  * Check the Fixer's reply against its own changes list: the reply must be the request text with
  * each listed mapping applied once, in order, and each possibly hint added after its word. Any
  * other difference, even a whitespace change, is unreported, and a reply that changes unreported
- * text is rejected so the Boss's words reach the main agent as typed. A passing reply answers
- * with where each change landed, so undoing builds on this same application.
+ * text is rejected so the Boss's words reach the main agent as typed.
  */
-function checkChanges(request: string, reply: string, changes: Array<FixerChange>): Array<ChangePlacement> {
-	const { text: expected, placements } = applyChanges(request, changes);
+function checkChanges(request: string, reply: string, changes: Array<FixerChange>): void {
+	const expected = applyChanges(request, changes);
 
-	if (reply === expected) {return placements;}
+	if (reply === expected) {return;}
 
 	const { at, expected: missing, reply: extra } = firstDifference(expected, reply);
 	throw new Error(
 		`the Fixer's reply changes text its changes list does not name: at character ${at} the prompt, with its changes applied, has ${JSON.stringify(missing)} where the reply has ${JSON.stringify(extra)}`,
 	);
-}
-
-/**
- * Build the text the main agent receives when a checked reply holds undone changes: start from
- * that checked text, with every change applied, and swap each undone change back to the typed
- * text it stands in for, at the place the guard's application recorded for it. Undoing works
- * backwards, so swapping one change back never moves the place an earlier one is swapped at,
- * and a standing change keeps the occurrence the guard checked even when an undone change
- * before it named the same word again.
- */
-function swapUndoneChangesBack(checkedText: string, placements: Array<ChangePlacement>, changes: Array<FixerChange>): string {
-	let received = checkedText;
-
-	for (let index = changes.length - 1; index >= 0; index -= 1) {
-		if (changes[index]?.undone === undefined) {continue;}
-
-		const placement = placements[index];
-
-		if (placement === undefined) {continue;}
-
-		received = received.slice(0, placement.at) + placement.typedText + received.slice(placement.at + placement.insertedLength);
-	}
-
-	return received;
 }
 
 /** Where two texts first differ: the shared prefix's length, and what each text holds past it. */
@@ -874,19 +824,6 @@ function restoreChange(change: FixerChange, spans: Array<ProtectedSpan>): FixerC
 	if ("from" in change) {return { from: restoreSpans(change.from, spans), to: restoreSpans(change.to, spans) };}
 
 	return { word: restoreSpans(change.word, spans), possibly: change.possibly.map((name) => restoreSpans(name, spans)) };
-}
-
-/**
- * The change marked undone when it touches a Kept word, and the change itself when it does
- * not. A mapping touches one when its `from` holds a Kept word as a whole word, and a
- * possibly hint when its word is one.
- */
-function markChangeUndoneForKeptWord(change: FixerChange, keptWords: Pick<KnownWords, "touchesKeptWord">): FixerChange {
-	const text = "from" in change ? change.from : change.word;
-
-	if (!keptWords.touchesKeptWord(text)) {return change;}
-
-	return { ...change, undone: "kept word" };
 }
 
 /** The status line pi shows while the Fixer waits on its model. */
@@ -964,8 +901,7 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 
 	try {
 		const protectedPrompt = protectSpans(prompt);
-		const knownWords = await loadKnownWords(ctx.sessionManager.getBranch());
-		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text, knownWords);
+		const realNames = await closeRealNames(pi, ctx.cwd, protectedPrompt.text);
 
 		// No suspect word has a close real name, so there is nothing for the Fixer's model to map:
 		// make no model call, and let the prompt go on exactly as typed.
@@ -1008,16 +944,11 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 		const parsed = parseReply(textOf(reply));
 		checkPlaceholders(parsed.text, protectedPrompt.spans);
 
-		const placements = checkChanges(protectedPrompt.text, parsed.text, parsed.changes);
+		checkChanges(protectedPrompt.text, parsed.text, parsed.changes);
 
-		// The guard has passed, so undo each change that touches a Kept word on the checked
-		// text itself: swap each undone change back at the place the guard recorded for it,
-		// so a standing change keeps the occurrence the guard checked.
-		const changes = parsed.changes
-			.map((change) => restoreChange(change, protectedPrompt.spans))
-			.map((change) => markChangeUndoneForKeptWord(change, knownWords));
+		const changes = parsed.changes.map((change) => restoreChange(change, protectedPrompt.spans));
 
-		const fixed = restoreSpans(swapUndoneChangesBack(parsed.text, placements, changes), protectedPrompt.spans);
+		const fixed = restoreSpans(parsed.text, protectedPrompt.spans);
 
 		return runEnded(started, {
 			model: modelForLog,
@@ -1045,9 +976,11 @@ async function fixPrompt(pi: ExtensionAPI, ctx: ExtensionContext, prompt: string
 	}
 }
 
-/** The Correction log's one file, outside every repo, beside the Kept words list: the same folder, so the two paths can never drift apart. */
+/** The Correction log's one file, outside every repo: under XDG_DATA_HOME, or ~/.local/share when it is unset. */
 function correctionLogPath(): string {
-	return join(dirname(keptWordsListPath()), "corrections.jsonl");
+	const dataHome = process.env.XDG_DATA_HOME || join(homedir(), ".local", "share");
+
+	return join(dataHome, "pi-prompterize", "corrections.jsonl");
 }
 
 /** The repo a prompt was typed in, so a correction can be judged against the code as it was then. */
@@ -1162,20 +1095,6 @@ export default function prompterize(pi: ExtensionAPI): void {
 	 * a prompt from RPC or another extension leaves it waiting.
 	 */
 	let unansweredRound: PendingQuestionRound | null = null;
-
-	pi.on("session_start", (_event, ctx) => {
-		const sessionDir = ctx.sessionManager.getSessionDir();
-
-		if (!sessionDir) {return;}
-
-		const sessionsRoot = dirname(sessionDir);
-
-		if (sessionsRoot === sessionDir) {return;}
-
-		// Launched, not awaited: the harvest runs in the background and never delays a prompt,
-		// and both paths are captured now, before the background work reads anything.
-		void runWeeklyHarvest(pi, sessionsRoot, keptWordsListPath());
-	});
 
 	pi.on("before_agent_start", (event) => {
 		const waiting = nextClarityRun;
