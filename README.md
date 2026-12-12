@@ -1,9 +1,11 @@
 # pi-prompt-autocorrect
 
-Prepares each prompt you type into pi before the main agent reads it. The Fixer silently fixes
-the typos in a typed prompt and maps near-miss file and symbol names to the names the repo uses,
-and the Clarity note lets the main agent ask when a prompt is unclear. The main agent receives the
-fixed text, with no note of what changed.
+Prepares each prompt you type into pi before the main agent reads it. The Fixer maps near-miss
+file and symbol names in a typed prompt to the names the repo uses, and fixes no ordinary
+spelling: a prompt holding no word close to a real name makes no model call at all and reaches
+the main agent exactly as typed. The Clarity note lets the main agent ask when a prompt is
+unclear. The main agent receives the mapped text (or the prompt as typed), with no note of what
+changed.
 
 ## Install
 
@@ -26,7 +28,7 @@ needs no API key of its own.
 
 ## What the Fixer touches
 
-Only a **typed prompt** is fixed: input whose pi `input` event `source` is `"interactive"`.
+Only a **typed prompt** goes to the Fixer: input whose pi `input` event `source` is `"interactive"`.
 Prompts written by RPC clients, the Factory, or another extension are sent through unchanged,
 as are slash commands.
 
@@ -60,13 +62,12 @@ missing or extra letters, so `authsession`, `auth_sesion` and `src/auth-sesion.t
 
 Ordinary English words are not looked up at all. Before any comparison, real-name lookup skips a
 word that is in the Dictionary - the English word list the package ships, some 274,000 words from
-sindresorhus's `word-list`, loaded once per pi process and checked ignoring case - and skips a
-Kept word (see Kept words below). So `still` is not offered `SKILL.md`, `settings` is not offered
-`settings.json`, and `claude` is never turned into `CLAUDE.md`. A misspelt name such as
-`authsesion` is in neither the Dictionary nor the Kept words list, so it still finds
-`src/auth-session.ts`. A word that looks like a path or symbol - holding a dot inside it, a slash
-or an underscore, or a capital after its first letter - is still looked up, because such a word is
-never in the Dictionary as typed.
+sindresorhus's `word-list`, loaded once per pi process and checked ignoring case. So `still` is
+not offered `SKILL.md`, `settings` is not offered `settings.json`, and `claude` is never turned
+into `CLAUDE.md`. A misspelt name such as `authsesion` is not in the Dictionary, so it still
+finds `src/auth-session.ts`. A word that looks like a path or symbol - holding a dot inside it, a
+slash or an underscore, or a capital after its first letter - is still looked up, because such a
+word is never in the Dictionary as typed.
 
 Only those close matches go to the Fixer's model, each beside the word it is close to: never the
 repo's whole file list or symbol list, and never the conversation. The Fixer's model maps a word
@@ -75,9 +76,13 @@ keeps the word as typed and adds a **possibly hint** after it, such as
 `(possibly src/auth-session.ts or src/auth-sessions.ts)`. The hint always says "possibly" and
 never "likely", so the main agent does its own analysis instead of trusting a guess.
 
-Every fix and every possibly hint, with its close matches, is listed in the Fixer's reply and
-lands in the Correction log. Real-name lookup lives in `extensions/real-names.ts`; a repo with no
-ripgrep, or a failing one, falls back to git's files alone, so no failure holds up a prompt.
+Every mapping and every possibly hint, with its close matches, is listed in the Fixer's reply
+and lands in the Correction log. When no word in the prompt has a close real name, there is
+nothing to map: the Fixer makes no model call, the prompt reaches the main agent exactly as
+typed - typos and all, which the main agent reads for itself - and the Correction log records
+the pass as `unchanged` with no model name. Real-name lookup lives in
+`extensions/real-names.ts`; a repo with no ripgrep, or a failing one, falls back to git's files
+alone, so no failure holds up a prompt.
 
 ### Protected spans
 
@@ -98,82 +103,25 @@ unchanged, and the reply may add none of its own. A reply that fails the check i
 Correction log records the outcome as `error`, and the prompt goes on exactly as typed.
 
 The same comparison checks the reply's text against its own changes list: the text must be the
-prompt with each listed typo fix applied once, in order, and each possibly hint added after its
+prompt with each listed mapping applied once, in order, and each possibly hint added after its
 word. Any other difference, even a whitespace change, is an unreported rewrite, so the reply is
 rejected the same way.
 
 pi's `input` event carries a prompt's text, its images and where it came from, but nothing that
 says which part of the text was pasted. Pasted text that is none of the spans above is therefore
-fixed like typed text.
+mapped like typed text.
 
-### Kept words
+### kept-words.txt is no longer read
 
-Some words are names, not mistakes: a tool or project name such as `herdr` is one wrong letter
-from an ordinary English word, so the Fixer's model may turn it into that word. The **Kept words
-list** names the words the Fixer must never change. It is a plain-text file beside the Correction
-log, at `$XDG_DATA_HOME/pi-prompterize/kept-words.txt`, falling back to
-`~/.local/share/pi-prompterize/kept-words.txt` when `XDG_DATA_HOME` is unset. The Boss edits it by
-hand: one word per line, and blank lines and lines starting with `#` are ignored. Matching
-ignores case. A missing or unreadable list is treated as empty, so a broken file never stops a
-prompt. The package ships no Kept words, so nobody else's names are in your copy.
+Earlier versions of this package kept a plain-text list of words the Fixer must never change,
+at `$XDG_DATA_HOME/pi-prompterize/kept-words.txt` beside the Correction log, and grew it by
+itself from words agents had written. That machinery is gone. The Fixer now fixes no spelling,
+so there is nothing left to undo: a tool or project name such as `herdr`, one wrong letter from
+an ordinary English word, is safe with no list to keep, because no spelling fix ever reaches it,
+and a prompt with no close real name is never sent to the Fixer's model at all.
 
-Words the main agent wrote earlier in the same session count as Kept words too, so a name
-missing from the list is safe once the agent has used it. When the Fixer runs, the extension
-reads the assistant messages on the current session branch - their text and the arguments of
-their tool calls - and keeps every word in them that is not in the Dictionary. Words from your
-own earlier prompts do not count, so a typo you repeat still gets fixed, and neither do words
-that appear only in tool results. An ordinary English word the agent wrote does not count
-either: `form` is in the Dictionary, so a fix of `form` to `from` still reaches the main agent.
-Session words are kept for that session only, are written nowhere, and, like words on the list,
-are skipped by real-name lookup. Nothing more is sent to the Fixer's model: the session words
-are read on this Mac at the moment the Fixer runs, and the undo below is what enforces them.
-
-No Kept words are sent to the Fixer's model. When its reply changes a Kept word anyway, the
-extension takes that one change back after its checks pass: it swaps the change back to the
-typed text in the checked reply, at the place the checks recorded for it, so the reply's other
-fixes still land where the checks found them. A typo fix is taken
-back when its `from` holds a Kept word as a whole word, even inside a multi-word `from` such as
-`claude bridge`, and a possibly hint is taken back when its word is a Kept word. A run whose every
-change was taken back is logged with outcome `unchanged`.
-
-### Weekly harvest
-
-The Kept words list also grows by itself, about weekly, without being asked. When a pi session
-starts and a week has passed for that pi's sessions root - the parent of its session folder - the
-extension runs the **Weekly harvest** in the background, so it never delays a prompt. Each word
-the Fixer changed joins the Kept words list when an agent wrote it in a reply in any session under
-that root: a typo only you make, such as `jsut`, never joins, because no assistant message wrote
-it. Delete a word's line to remove it, as with any other word on the list.
-
-A harvest candidate is each single word in the `from` of a Fixer typo fix that is not an Undone
-change, is not in the Dictionary, and is not already on the Kept words list. A fix that differs
-only in case - `github` to `GitHub`, `i` to `I` - is never a candidate, because the Boss keeps
-those fixes and keeping the typed word would undo them, and neither is a word holding an
-apostrophe - `it's` to `its` stays fixable, and `Cook's` stays on the list only by hand - nor a
-word shorter than four characters, so short names stay hand-added too. One ripgrep search over the root's
-session files, with every candidate as a fixed pattern, finds the files to read; the harvest
-then parses their lines and accepts a word only when it appears exactly as typed in the text
-parts of an assistant message, outside any quotation, inline code span or code fence there -
-an agent quoting you, a log line or an example is repeating your words, not writing its own.
-Words from your own messages, from tool call arguments and from
-tool results do not count, and neither does a differently-cased writing of the word. Session
-files under a worktrees path do not count either: a build Run session, whose working
-directory sits in a worktree, quotes its Bead and Spec and holds test fixtures with
-intentional typos, so a word written bare there is Run text repeated, not a name used in
-conversation. Only conversational sessions - your panes and the Project Manager panes - count,
-and genuine names still reach the harvest there because project discussion happens there.
-Accepted words are appended under one comment line, `# added <date> by the weekly harvest`, so you
-can see where each word came from.
-
-The harvest state is `kept-words-harvest.json` beside the Correction log and the Kept words list.
-It holds the time of the last harvest for each sessions root, so the Boss's pi and the Factory's pi
-each harvest their own sessions root on their own week. A root with no recorded harvest reads the
-whole Correction log, so names from before the harvest existed join on the first run; later
-harvests for that root read only the records since its last harvest. The harvest gives up after
-ten seconds, and on any failure - an unreadable file, a failing search - it ends quietly and
-leaves the last-harvest time unchanged, so the next session start tries again. Words it already
-accepted before giving up stay on the list, so a slow first harvest over several gigabytes of
-sessions still adds the names it found.
+If you have a `kept-words.txt` from an earlier version, it is left on disk untouched and simply
+no longer read. Leave it where it is or delete it; nothing looks at it.
 
 ### Skip prefix
 
@@ -223,25 +171,22 @@ smarter model can study it. One line holds one run:
   "durationMs": 812,
   "outcome": "fixed",
   "original": "pleas fix teh authsesion check",
-  "fixed": "Please fix the authsesion (possibly src/auth-session.ts or src/auth-sessions.ts) check",
+  "fixed": "pleas fix teh src/auth-session.ts check",
   "changes": [
-    { "from": "pleas", "to": "Please" },
-    { "from": "teh", "to": "the" },
-    { "word": "authsesion", "possibly": ["src/auth-session.ts", "src/auth-sessions.ts"] }
+    { "from": "authsesion", "to": "src/auth-session.ts" }
   ]
 }
 ```
 
-Each entry in `changes` is either a typo fix as a `from`/`to` pair, or a possibly hint: the `word`
-as typed with the real names close to it.
+Each entry in `changes` is either a confident mapping as a `from`/`to` pair - the word as typed
+and the real name it maps to - or a possibly hint: the `word` as typed with the real names close
+to it. Ordinary spelling is never changed, so a typo such as `teh` in the example above reaches
+the main agent exactly as typed and appears nowhere in `changes`. `fixed` holds the text the
+main agent received.
 
-A change the extension took back because it touches a Kept word (see Kept words above) stays in
-`changes` beside its `from` and `to`, or its `word` and `possibly`, with `"undone": "kept word"`.
-For example, a reply that changed `herdr` to `header` while `herdr` is on the Kept words list is
-recorded as `{ "from": "herdr", "to": "header", "undone": "kept word" }`, and `fixed` holds the
-text the main agent received, with `herdr` as typed and the reply's other changes applied.
-
-`outcome` is `fixed`, `unchanged`, `error` or `cancelled`; an error record carries the failure's
+`outcome` is `fixed`, `unchanged`, `error` or `cancelled`. A pass whose prompt held no word close
+to a real name made no model call: its record is `unchanged` with an empty `model`, the prompt as
+typed in `fixed` and no changes. An error record carries the failure's
 message in `error` and the prompt as typed in `fixed`. A cancelled record carries the prompt as
 typed in `fixed`, no error, and the time waited in `durationMs`. A repo with no remote records
 `remote` as an empty string. Skipped prompts, slash commands, and prompts from RPC or another
@@ -327,7 +272,7 @@ This work started from **pi-promptimize** by **Dimitri Tholen**
 ([github.com/dimitritholen/pi-promptimize](https://github.com/dimitritholen/pi-promptimize)),
 a pi prompt rewriter with a model picker and a review popup, first seen in his
 r/PiCodingAgent post. pi-prompt-autocorrect takes a different design: no popup and no review step,
-and only typos and real names change.
+and only near-miss real names are mapped, with ordinary spelling left exactly as typed.
 
 The rest of the design credits these projects:
 

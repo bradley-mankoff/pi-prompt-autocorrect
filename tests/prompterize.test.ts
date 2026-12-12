@@ -12,14 +12,11 @@ import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { basename, delimiter, dirname, join } from "node:path";
+import { delimiter, dirname, join } from "node:path";
 import { after, test } from "node:test";
 import { pathToFileURL } from "node:url";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 import { javaScriptTypoCases, pythonTypoCases, swiftTypoCases, typescriptTypoCases } from './fixtures/real-name-harvest/cases.ts';
 import type { TypoCase } from './fixtures/real-name-harvest/cases.ts';
-import { runWeeklyHarvest } from "../extensions/weekly-harvest.ts";
-import { loadKnownWords } from "../extensions/known-words.ts";
 
 const root = join(import.meta.dirname, "..");
 const extension = join(root, "extensions", "prompterize.ts");
@@ -373,8 +370,8 @@ type FixerRecord = {
 	original: string;
 	fixed: string;
 	changes: Array<
-		| { from: string; to: string; undone?: string }
-		| { word: string; possibly: Array<string>; undone?: string }
+		| { from: string; to: string }
+		| { word: string; possibly: Array<string> }
 	>;
 	error?: string;
 };
@@ -397,24 +394,13 @@ type CorrectionRecord = FixerRecord | QuestionRoundRecord;
 /** Where a test's Correction log lives: under the data folder piEnv hands pi as XDG_DATA_HOME. */
 const correctionLog = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "corrections.jsonl");
 
-/** Where the Kept words list lives beside the Correction log, under XDG_DATA_HOME. */
-const keptWordsList = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words.txt");
+/** Where a kept-words.txt left on disk beside the Correction log lives, under XDG_DATA_HOME. */
+const keptWordsFile = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words.txt");
 
-/** Write a Kept words list beside the Correction log, as the Boss would by hand. */
-function writeKeptWords(workspace: Workspace, text: string): void {
-	mkdirSync(dirname(keptWordsList(workspace)), { recursive: true });
-	writeFileSync(keptWordsList(workspace), text);
-}
-
-/** The `undone` field one change in a Fixer record carries, checked as a string when it is there. */
-function undoneFieldOf(item: { undone?: unknown }, line: string): string | undefined {
-	const undone: unknown = "undone" in item ? item.undone : undefined;
-
-	if (undone !== undefined && typeof undone !== "string") {
-		throw new Error(`a Correction log line is not a Fixer record: ${line}`);
-	}
-
-	return undone;
+/** Write a kept-words.txt beside the Correction log, as the Boss would by hand. */
+function writeKeptWordsFile(workspace: Workspace, text: string): void {
+	mkdirSync(dirname(keptWordsFile(workspace)), { recursive: true });
+	writeFileSync(keptWordsFile(workspace), text);
 }
 
 /** One Fixer record of the Correction log, parsed and checked field by field. */
@@ -464,9 +450,7 @@ function fixerRecordFromJson(line: string): FixerRecord {
 		}
 
 		if ("from" in item && "to" in item && typeof item.from === "string" && typeof item.to === "string") {
-			const undone = undoneFieldOf(item, line);
-
-			changes.push(undone === undefined ? { from: item.from, to: item.to } : { from: item.from, to: item.to, undone });
+			changes.push({ from: item.from, to: item.to });
 
 			continue;
 		}
@@ -482,9 +466,7 @@ function fixerRecordFromJson(line: string): FixerRecord {
 				possibly.push(candidate);
 			}
 
-			const undone = undoneFieldOf(item, line);
-
-			changes.push(undone === undefined ? { word: item.word, possibly } : { word: item.word, possibly, undone });
+			changes.push({ word: item.word, possibly });
 
 			continue;
 		}
@@ -1052,9 +1034,9 @@ test("a typed prompt with typos and no close real names reaches the main model v
 	assert.deepEqual(records[0].changes, [], "no changes are logged");
 });
 
-test("a Kept word is never changed by the Fixer, while the prompt's other mapping still reaches the main model", () => {
+test("a kept-words.txt left on disk is no longer read, so a mapping for a word it names stands and the log carries no undone field", () => {
 	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
+	writeKeptWordsFile(workspace, "herdr\n");
 
 	const run = runPi(workspace, "check herdr and teh authsesion", {
 		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
@@ -1066,224 +1048,19 @@ test("a Kept word is never changed by the Fixer, while the prompt's other mappin
 	assert.equal(run.status, 0, run.stderr);
 	const main = reached(workspace, "prompterize-test");
 	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), "check herdr and teh src/auth-session.ts", "the main model receives herdr as typed, teh as typed, and authsesion mapped");
+	assert.equal(main[0].messages.at(-1), "check header and teh src/auth-session.ts", "the main model receives the mapping for herdr and authsesion, and teh as typed");
 	const records = fixerRecords(correctionLog(workspace));
 	assert.equal(records.length, 1, "the run was logged");
-	assert.equal(records[0].outcome, "fixed", "the standing mapping is a fixed run");
-	assert.equal(records[0].fixed, "check herdr and teh src/auth-session.ts", "the record's fixed text is what the main model received");
+	assert.equal(records[0].outcome, "fixed", "the mapping run is a fixed run");
+	assert.equal(records[0].fixed, "check header and teh src/auth-session.ts", "the record's fixed text is what the main model received");
 	assert.deepEqual(records[0].changes, [
-		{ from: "herdr", to: "header", undone: "kept word" },
+		{ from: "herdr", to: "header" },
 		authSessionMapping,
-	], "the herdr change is kept in the record and marked undone");
-});
-
-test("undoing a Kept word change leaves a later fix on the occurrence the Fixer changed", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
-
-	const run = runPi(workspace, "form herdr form authsesion", {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({
-			text: "form header from src/auth-session.ts",
-			changes: [
-				{ from: "herdr", to: "header" },
-				{ from: "form", to: "from" },
-				authSessionMapping,
-			],
-		}),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.length, 1, "the prompt reached the main model once");
-	assert.equal(main[0].messages.at(-1), "form herdr from src/auth-session.ts", "undoing herdr does not move the form fix onto the first form");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 1, "the run was logged");
-	assert.equal(records[0].fixed, "form herdr from src/auth-session.ts", "the record's fixed text is what the main model received");
-	assert.deepEqual(records[0].changes, [
-		{ from: "herdr", to: "header", undone: "kept word" },
-		{ from: "form", to: "from" },
-		authSessionMapping,
-	], "the herdr change is marked undone and the form fix stands at its own place");
-});
-
-test("Kept word matching ignores case and ignores blank lines and # comment lines in the list", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "\n# words the Fixer never changes\n   \nHERDR\n");
-
-	const run = runPi(workspace, "check herdr and teh authsesion", {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "herdr", to: "header" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "check herdr and teh src/auth-session.ts", "HERDR in the list keeps a typed herdr");
-});
-
-test("a word named only in a # comment line of the Kept words list is not kept", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "# bau\n");
-
-	const run = runPi(workspace, "bau and teh authsesion", {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "bau", to: "bad" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "bad and teh src/auth-session.ts", "a commented word does not stop the Fixer");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(records[0].changes, [
-		{ from: "bau", to: "bad" },
-		authSessionMapping,
-	], "no change is marked undone");
-});
-
-test("a Kept word inside a multi-word from undoes that whole change", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "claude\n");
-
-	const run = runPi(workspace, "claude bridge and teh authsesion", {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "claude bridge", to: "the bridge" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "claude bridge and teh src/auth-session.ts", "the multi-word change holding claude is undone, the mapping still stands");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(records[0].changes, [
-		{ from: "claude bridge", to: "the bridge", undone: "kept word" },
-		authSessionMapping,
-	], "the multi-word change is marked undone");
-});
-
-test("a possibly hint on a Kept word is undone the same way", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
-	const typed = "check herdr teh authsesion";
-	const hinted = "check herdr (possibly header) teh src/auth-session.ts";
-
-	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({
-			text: hinted,
-			changes: [
-				{ word: "herdr", possibly: ["header"] },
-				authSessionMapping,
-			],
-		}),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "check herdr teh src/auth-session.ts", "no possibly hint follows the Kept word");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(records[0].changes, [
-		{ word: "herdr", possibly: ["header"], undone: "kept word" },
-		authSessionMapping,
-	], "the possibly hint is marked undone");
-});
-
-test("a run whose every change was undone is logged with outcome unchanged", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
-	const typed = "check herdr authsesion now";
-
-	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "herdr authsesion", to: "header src/auth-session.ts" }]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), typed, "the main model receives the prompt as typed");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records[0].outcome, "unchanged", "every change undone logs as unchanged");
-	assert.equal(records[0].fixed, typed, "the record's fixed text is the text as typed");
-	assert.deepEqual(records[0].changes, [{ from: "herdr authsesion", to: "header src/auth-session.ts", undone: "kept word" }]);
-});
-
-test("a possibly hint on a Kept word, with every other change undone, leaves the run unchanged", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "herdr\n");
-	const typed = "check herdr now herdr authsesion";
-
-	const run = runPi(workspace, typed, {
-		PROMPTERIZE_TEST_FIX: JSON.stringify({
-			text: "check herdr (possibly header) now header src/auth-session.ts",
-			changes: [
-				{ word: "herdr", possibly: ["header"] },
-				{ from: "herdr authsesion", to: "header src/auth-session.ts" },
-			],
-		}),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), typed, "the main model receives the prompt as typed, with no hint");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records[0].outcome, "unchanged");
-	assert.deepEqual(records[0].changes, [
-		{ word: "herdr", possibly: ["header"], undone: "kept word" },
-		{ from: "herdr authsesion", to: "header src/auth-session.ts", undone: "kept word" },
-	]);
-});
-
-test("a missing Kept words list is treated as empty and the prompt still goes on", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-
-	const run = runPi(workspace, "check herdr and teh authsesion", {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "herdr", to: "header" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "check header and teh src/auth-session.ts", "with no list the Fixer's changes stand");
-});
-
-test("an unreadable Kept words list is treated as empty and the prompt still goes on", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	mkdirSync(keptWordsList(workspace), { recursive: true });
-
-	const run = runPi(workspace, "check herdr and teh authsesion", {
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "herdr", to: "header" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "check header and teh src/auth-session.ts", "a list that cannot be read keeps nothing");
-});
-
-test("the Kept words list falls back to ~/.local/share beside the Correction log when XDG_DATA_HOME is unset", () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	const fallbackDir = join(workspace.home, ".local", "share", "pi-prompterize");
-	mkdirSync(fallbackDir, { recursive: true });
-	writeFileSync(join(fallbackDir, "kept-words.txt"), "herdr\n");
-
-	const run = runPi(workspace, "check herdr and teh authsesion", {
-		XDG_DATA_HOME: undefined,
-		PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-			{ from: "herdr", to: "header" },
-			authSessionMapping,
-		]),
-	});
-
-	assert.equal(run.status, 0, run.stderr);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main[0].messages.at(-1), "check herdr and teh src/auth-session.ts", "the fallback list keeps herdr");
-	const records = fixerRecords(join(fallbackDir, "corrections.jsonl"));
-	assert.equal(records.length, 1, "the Correction log sits in the same fallback folder");
+	], "the herdr change stands with no undone field");
+	// fixerRecordFromJson rebuilds each change from its from/to pair alone, so it would discard an
+	// undone key if the log ever emitted one again; the raw log line is what proves it is absent.
+	const rawLog = readFileSync(correctionLog(workspace), "utf8");
+	assert.equal(rawLog.includes('"undone"'), false, "the raw Correction log carries no undone field, at the top level or inside a change");
 });
 
 test("each Fixer run appends its own line, so the log keeps every run in order", () => {
@@ -2080,15 +1857,6 @@ test("an ordinary English word at the end of a sentence is not looked up among r
 	assert.equal(system.includes("SKILL.md"), false, "SKILL.md is close to still, so it reached the Fixer's model only through that lookup");
 });
 
-test("a Kept word is never looked up among real names", () => {
-	const workspace = makeWorkspace({ files: ["CLAUDE.md", AUTH_SESSION_PATH] });
-	writeKeptWords(workspace, "claude\n");
-	const system = fixerSystemFor(workspace, "when is claude usage back authsesion");
-
-	assert.deepEqual(namesBeside(system, "claude"), [], "claude is a Kept word, so no real name is looked up for it");
-	assert.equal(system.includes("CLAUDE.md"), false, "CLAUDE.md is the real name claude would have been looked up against");
-});
-
 test("a word that looks like a path or symbol is still looked up among real names", () => {
 	const workspace = makeWorkspace({ files: ["SKILL.md", AUTH_SESSION_PATH] });
 	const system = fixerSystemFor(workspace, "check sTill Auth.Session auth_sesion and src/auth-sesion.ts please");
@@ -2355,7 +2123,7 @@ async function waitFor(condition: () => boolean, what: string, timeoutMs = 10_00
 /** What a test sets beyond the workspace: the extension's environment, and work to do while the Fixer runs. */
 type InteractiveOptions = {
 	env?: Record<string, string | undefined>;
-	/** The session folder a persisted session runs under, whose parent is the sessions root the Weekly harvest reads; an in-memory session when left out. */
+	/** The session folder a persisted session runs under; an in-memory session when left out. */
 	sessionDir?: string;
 	/** The environment for each prompt, in order, over `env`: the test provider reads its settings per request, so one session can play a different Fixer reply and main reply on each turn. */
 	promptEnvs?: ReadonlyArray<Record<string, string | undefined>>;
@@ -2651,826 +2419,81 @@ test("an agent reply with no Question round adds no Question round record", asyn
 });
 
 /**
- * Session agent words: a word the main agent wrote earlier in the same session, that is not in
- * the Dictionary, counts as a Kept word when the Fixer runs on a later prompt in that session.
- * Each test runs two prompts in one in-process session: the first prompt's main-agent reply is
- * the earlier writing, and the second prompt's Fixer reply tries to change the word.
+ * Starting a session: no pass runs over past sessions any more. A persisted session started
+ * under a sessions root, with a Correction log holding an old change and a past session in
+ * which an agent wrote the changed word, writes no harvest state file beside the Correction
+ * log and leaves a kept-words.txt left on disk exactly as it was.
  */
 
-test("a word the main agent wrote earlier in the same session counts as a Kept word, so the change to it is logged undone", async () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	await runInteractiveSession(workspace, ["check teh parser", "check zorbix and teh authsesion"], {
-		promptEnvs: [
-			{
-				PROMPTERIZE_TEST_REPLY: "the zorbix is ready",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
-			},
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-					{ from: "zorbix", to: "orbit" },
-					authSessionMapping,
-				]),
-			},
-		],
-	});
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.at(-1)?.messages.at(-1), "check zorbix and teh src/auth-session.ts", "the main agent receives zorbix as typed and teh as typed, while authsesion is mapped");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.equal(records.length, 2, "both typed prompts went through the Fixer and were logged");
-	assert.deepEqual(
-		records[1].changes,
-		[
-			{ from: "zorbix", to: "orbit", undone: "kept word" },
-			authSessionMapping,
-		],
-		"the zorbix change is logged undone and the mapping stands",
-	);
-	assert.equal(records[1].fixed, "check zorbix and teh src/auth-session.ts", "the record's fixed text is what the main agent received");
-});
-
-test("a word that appears only in the Boss's earlier prompts does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	await runInteractiveSession(workspace, ["check bossixword teh parser", "check bossixword and teh authsesion"], {
-		promptEnvs: [
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
-			},
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-					{ from: "bossixword", to: "orbit" },
-					authSessionMapping,
-				]),
-			},
-		],
-	});
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.at(-1)?.messages.at(-1), "check orbit and teh src/auth-session.ts", "the fix of the Boss's own word still reaches the main agent");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(
-		records.at(-1)?.changes,
-		[
-			{ from: "bossixword", to: "orbit" },
-			authSessionMapping,
-		],
-		"neither change is logged undone",
-	);
-});
-
-test("a Dictionary word the agent wrote, such as form, does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	await runInteractiveSession(workspace, ["check teh parser", "check form teh authsesion"], {
-		promptEnvs: [
-			{
-				PROMPTERIZE_TEST_REPLY: "the form is ready",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
-			},
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-					{ from: "form", to: "from" },
-					authSessionMapping,
-				]),
-			},
-		],
-	});
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.at(-1)?.messages.at(-1), "check from teh src/auth-session.ts", "the fix of form to from still reaches the main agent");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(
-		records.at(-1)?.changes,
-		[
-			{ from: "form", to: "from" },
-			authSessionMapping,
-		],
-		"neither change is logged undone",
-	);
-});
-
-test("a word in the arguments of a tool call the agent made earlier in the session counts as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	await runInteractiveSession(workspace, ["check teh parser", "check argwordtool and teh authsesion"], {
-		promptEnvs: [
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
-				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: JSON.stringify({ note: "argwordtool" }),
-				PROMPTERIZE_TEST_TOOL_RESULT: "tool result",
-			},
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-					{ from: "argwordtool", to: "orbit" },
-					authSessionMapping,
-				]),
-				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
-			},
-		],
-	});
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.at(-1)?.messages.at(-1), "check argwordtool and teh src/auth-session.ts", "the main agent receives the tool argument word as typed and teh as typed, while authsesion is mapped");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(
-		records.at(-1)?.changes,
-		[
-			{ from: "argwordtool", to: "orbit", undone: "kept word" },
-			authSessionMapping,
-		],
-		"the tool argument word's change is logged undone and the mapping stands",
-	);
-});
-
-test("a word that appears only in a tool result does not count as a Kept word", async () => {
-	const workspace = makeWorkspace({ files: [AUTH_SESSION_PATH] });
-	await runInteractiveSession(workspace, ["check teh parser", "check resultwordtool and teh authsesion"], {
-		promptEnvs: [
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([{ from: "teh", to: "the" }]),
-				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: JSON.stringify({ note: "hello" }),
-				PROMPTERIZE_TEST_TOOL_RESULT: "the resultwordtool is back",
-			},
-			{
-				PROMPTERIZE_TEST_REPLY: "done",
-				PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: JSON.stringify([
-					{ from: "resultwordtool", to: "orbit" },
-					authSessionMapping,
-				]),
-				PROMPTERIZE_TEST_MAIN_TOOL_ARGUMENTS: undefined,
-			},
-		],
-	});
-	const main = reached(workspace, "prompterize-test");
-	assert.ok(
-		main[1]?.messages.some((message) => message.includes("resultwordtool")),
-		"the tool result carrying resultwordtool reached the main agent on the first turn, so the word was in the session branch only as a tool result",
-	);
-	assert.equal(main.at(-1)?.messages.at(-1), "check orbit and teh src/auth-session.ts", "the fix of a word only a tool result returned still reaches the main agent");
-	const records = fixerRecords(correctionLog(workspace));
-	assert.deepEqual(
-		records.at(-1)?.changes,
-		[
-			{ from: "resultwordtool", to: "orbit" },
-			authSessionMapping,
-		],
-		"neither change is logged undone",
-	);
-});
-
-/**
- * The Weekly harvest: when a pi session starts and a week has passed for that pi's sessions
- * root, each non-Dictionary word the Fixer changed that an agent also wrote in a reply in a
- * session under the root joins the Kept words list. These tests seed a Correction log and a
- * temporary sessions root, then start a real pi session under a persisted session folder
- * inside the root and read the Kept words list the harvest leaves. The harvest runs in the
- * background, so a test waits for the word it expects rather than reading at session start.
- */
-
-/** Where the harvest state lives beside the Correction log, under XDG_DATA_HOME. */
-const harvestState = (workspace: Workspace): string => join(workspace.data, "pi-prompterize", "kept-words-harvest.json");
-
-/** The Kept words list the harvest writes, or an empty string when no harvest has written it. */
-function keptWordsText(workspace: Workspace): string {
-	return existsSync(keptWordsList(workspace)) ? readFileSync(keptWordsList(workspace), "utf8") : "";
-}
-
-/** The last-harvest time each sessions root has recorded, as the harvest state holds it. */
-type HarvestTimes = { [sessionsRoot: string]: string };
-
-/** The last-harvest times the harvest state holds. */
-function harvestTimes(workspace: Workspace) {
-	const value: unknown = JSON.parse(readFileSync(harvestState(workspace), "utf8"));
-
-	if (typeof value !== "object" || value === null || Array.isArray(value)) {throw new Error("the harvest state is not an object");}
-
-	const times: HarvestTimes = {};
-
-	for (const [root, time] of Object.entries(value)) {
-		if (typeof time !== "string") {throw new Error("a harvest time is not a string");}
-
-		times[root] = time;
-	}
-
-	return times;
-}
-
-/** An ISO time `days` before now, for seeding Correction log records and harvest state. */
+/** An ISO time `days` before now, for seeding Correction log records and session files. */
 const daysAgo = (days: number): string => new Date(Date.now() - days * 86_400_000).toISOString();
 
-/** One hand-written session file under a sessions root, holding the messages one test names. A message with `toolCall` set is an assistant tool call carrying the text as its argument. */
-function writeSessionFile(root: string, name: string, messages: Array<{ role: string; text: string; toolCall?: boolean }>): void {
-	writeSessionFileAt(root, join("seeded-project", name), messages);
+/** Seed the Correction log with one Fixer record changing `from` to `to`, `days` ago. */
+function seedCorrectionLog(workspace: Workspace, from: string, to: string, days: number): void {
+	mkdirSync(dirname(correctionLog(workspace)), { recursive: true });
+
+	const record = {
+		id: "seeded-record",
+		time: daysAgo(days),
+		sessionId: SESSION_ID,
+		repoPath: workspace.repo.path,
+		remote: workspace.repo.remote,
+		commit: workspace.repo.commit,
+		model: "opencode-go/deepseek-v4.1-flash",
+		thinkingLevel: "low",
+		durationMs: 1,
+		outcome: "fixed",
+		original: "seeded prompt",
+		fixed: "seeded prompt",
+		changes: [{ from, to }],
+	};
+
+	writeFileSync(correctionLog(workspace), `${JSON.stringify(record)}\n`);
 }
 
-/** One hand-written session file at `relativePath` under a sessions root, for the folder shapes a real pi lays down: a conversational session's folder, a literal worktrees folder, and the encoded folder pi names for a working directory inside a worktree. */
-function writeSessionFileAt(root: string, relativePath: string, messages: Array<{ role: string; text: string; toolCall?: boolean }>): void {
-	const path = join(root, relativePath);
+/** Seed one past session file under `root`, holding one assistant message with `text`. */
+function seedSessionFile(workspace: Workspace, root: string, text: string): void {
+	const path = join(root, "seeded-project", "seeded.jsonl");
 	mkdirSync(dirname(path), { recursive: true });
-	const name = basename(relativePath);
 
 	const lines = [
-		JSON.stringify({ type: "session", version: 3, id: `seeded-${name}`, timestamp: daysAgo(1), cwd: workspaceDirFor(root) }),
-		...messages.map((message, index) =>
-			JSON.stringify({
-				type: "message",
-				id: `seeded-${name}-${index}`,
-				parentId: index === 0 ? null : `seeded-${name}-${index - 1}`,
-				timestamp: daysAgo(1),
-				message:
-					message.role === "assistant" && message.toolCall === true
-						? { role: "assistant", content: [{ type: "toolCall", id: `call-${name}-${index}`, name: "bash", arguments: { command: message.text } }] }
-						: message.role === "assistant"
-							? { role: "assistant", content: [{ type: "text", text: message.text }] }
-							: { role: "user", content: message.text },
-			}),
-		),
+		JSON.stringify({ type: "session", version: 3, id: "seeded-session", timestamp: daysAgo(1), cwd: workspace.dir }),
+		JSON.stringify({
+			type: "message",
+			id: "seeded-message",
+			parentId: null,
+			timestamp: daysAgo(1),
+			message: { role: "assistant", content: [{ type: "text", text }] },
+		}),
 	];
 
 	writeFileSync(path, `${lines.join("\n")}\n`);
 }
 
-/** The folder a seeded session file claims as its working directory; the harvest never reads it. */
-function workspaceDirFor(root: string): string {
-	return dirname(dirname(root));
-}
-
-/**
- * Seed the Correction log with Fixer records changing the words a test names. Each record is
- * written the way the extension writes them, at the ISO time the test gives.
- */
-function writeCorrectionLog(
-	workspace: Workspace,
-	records: Array<{ time: string; changes: Array<object> }>,
-): void {
-	mkdirSync(dirname(correctionLog(workspace)), { recursive: true });
-
-	const lines = records.map((record, index) =>
-		JSON.stringify({
-			id: `seeded-record-${index}`,
-			time: record.time,
-			sessionId: SESSION_ID,
-			repoPath: workspace.repo.path,
-			remote: workspace.repo.remote,
-			commit: workspace.repo.commit,
-			model: "opencode-go/deepseek-v4.1-flash",
-			thinkingLevel: "low",
-			durationMs: 1,
-			outcome: "fixed",
-			original: "seeded prompt",
-			fixed: "seeded prompt",
-			changes: record.changes,
-		}),
-	);
-
-	writeFileSync(correctionLog(workspace), `${lines.join("\n")}\n`);
-}
-
-/** A sessions root under the workspace's home, with the session folder inside it a test starts pi under. */
-type SessionsRoot = { root: string; sessionDir: string };
-
-/** A sessions root and the session folder a test starts pi under inside it. */
-function makeSessionsRoot(workspace: Workspace, name: string): SessionsRoot {
-	const root = join(workspace.home, name);
-	const sessionDir = join(root, "project");
+test("starting a persisted session writes no harvest state file and leaves kept-words.txt untouched", async () => {
+	const workspace = makeWorkspace();
+	const sessionsRoot = join(workspace.home, "sessions");
+	const sessionDir = join(sessionsRoot, "project");
 	mkdirSync(sessionDir, { recursive: true });
-
-	return { root, sessionDir };
-}
-
-/** Wait until the Kept words list holds `word`, failing rather than hanging when the harvest never adds it. */
-async function waitForKeptWord(workspace: Workspace, word: string): Promise<void> {
-	await waitFor(() => keptWordsText(workspace).split("\n").includes(word), `the harvest to add ${word} to the Kept words list`, 30_000);
-}
-
-/** Wait until the harvest state records a time for `root`: the state is written after the words, so a test reads it only once it lands. */
-async function waitForHarvestTime(workspace: Workspace, root: string): Promise<void> {
-	await waitFor(() => {
-		try {
-			return existsSync(harvestState(workspace)) && root in harvestTimes(workspace);
-		} catch {
-			return false;
-		}
-	}, `the harvest to record a time for ${root}`, 30_000);
-}
-
-/**
- * The local calendar date of `date`, as the harvest writes it in its `# added` line. Formatted
- * through `Intl.DateTimeFormat` rather than with the padding arithmetic the harvest itself
- * uses, so the expected value comes from an independent source and cannot merely agree with
- * a bug in that arithmetic.
- */
-function localDateText(date: Date): string {
-	const parts = new Intl.DateTimeFormat("en-CA", { year: "numeric", month: "2-digit", day: "2-digit" }).formatToParts(date);
-	const byKind = new Map(parts.map((part) => [part.type, part.value]));
-
-	return `${byKind.get("year")}-${byKind.get("month")}-${byKind.get("day")}`;
-}
-
-/**
- * A pi stand-in for calling the harvest directly, where only `exec` is used: ripgrep's side of
- * pi, at the edge the harvest already crosses. A test awaits the harvest itself, so it knows
- * the background pass has finished rather than guessing from a pause.
- */
-function fakePi(exec: ExtensionAPI["exec"]): Pick<ExtensionAPI, "exec"> {
-	return { exec };
-}
-
-test("starting a session harvests the word an assistant message wrote and leaves the word only a user message wrote", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "zorbix", to: "orbit" },
-				{ from: "onlyuserword", to: "something" },
-			],
-		},
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
-	writeSessionFile(root, "user.jsonl", [{ role: "user", text: "please check onlyuserword" }]);
-
-	const harvestDateBefore = localDateText(new Date());
+	seedCorrectionLog(workspace, "zorbix", "orbit", 30);
+	seedSessionFile(workspace, sessionsRoot, "the zorbix is ready");
+	writeKeptWordsFile(workspace, "herdr\n");
 
 	await runInteractiveSession(workspace, "fix teh parser", {
 		sessionDir,
 		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
 	});
-	await waitForKeptWord(workspace, "zorbix");
-	await waitForHarvestTime(workspace, root);
 
-	const text = keptWordsText(workspace);
-	const harvestDateAfter = localDateText(new Date());
-	assert.ok(
-		text.includes(`# added ${harvestDateBefore} by the weekly harvest\nzorbix\n`) ||
-			text.includes(`# added ${harvestDateAfter} by the weekly harvest\nzorbix\n`),
-		"zorbix joins under a dated harvest line naming the local date",
-	);
-	assert.equal(text.includes("onlyuserword"), false, "a word only the Boss wrote never joins");
-	const times = harvestTimes(workspace);
-	assert.deepEqual(Object.keys(times), [root], "the harvest state records this sessions root");
-	assert.ok(Math.abs(Date.parse(times[root]) - Date.now()) < 60_000, "the recorded harvest time is when the harvest ran");
-});
+	// No background pass is awaited here, so give one a bounded chance to act before
+	// checking that nothing was written: a harvest that ran would write its state file.
+	const harvestStatePath = join(workspace.data, "pi-prompterize", "kept-words-harvest.json");
 
-test("starting another session within the week adds nothing, and the recorded harvest time stands", async () => {
-	const workspace = makeWorkspace();
-	const { root } = makeSessionsRoot(workspace, "sessions");
-	const seededState = `${JSON.stringify({ [root]: daysAgo(0) }, null, 2)}\n`;
-	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
-	writeFileSync(harvestState(workspace), seededState);
-	writeCorrectionLog(workspace, [{ time: daysAgo(0), changes: [{ from: "secondweekword", to: "orbit" }] }]);
-	writeSessionFile(root, "later.jsonl", [{ role: "assistant", text: "the secondweekword is ready" }]);
-	let searches = 0;
-
-	const pi = fakePi(async () => {
-		searches += 1;
-
-		return { stdout: "", stderr: "", code: 1, killed: false };
-	});
-
-	// Called directly and awaited, so the test knows the pass has finished: within the week it
-	// must not even search the sessions root, let alone add the new word.
-	await runWeeklyHarvest(pi, root, keptWordsList(workspace));
-
-	assert.equal(searches, 0, "within the week the harvest does not search the sessions root");
-	assert.equal(keptWordsText(workspace).includes("secondweekword"), false, "within the week nothing is added");
-	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged");
-});
-
-test("each sessions root harvests on its own week, so a root with no recorded harvest reads the whole log", async () => {
-	const workspace = makeWorkspace();
-	const first = makeSessionsRoot(workspace, "sessions-a");
-	const second = makeSessionsRoot(workspace, "sessions-b");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "rootaword", to: "orbit" },
-				{ from: "rootbword", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(first.root, "assistant.jsonl", [{ role: "assistant", text: "the rootaword is ready" }]);
-	writeSessionFile(second.root, "assistant.jsonl", [{ role: "assistant", text: "the rootbword is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir: first.sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "rootaword");
-	await waitForHarvestTime(workspace, first.root);
-
-	assert.equal(keptWordsText(workspace).includes("rootbword"), false, "the first root's harvest adds only the word its agents wrote");
-	assert.deepEqual(Object.keys(harvestTimes(workspace)), [first.root], "only the first root has a recorded harvest");
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir: second.sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "rootbword");
-	await waitForHarvestTime(workspace, second.root);
-
-	const times = harvestTimes(workspace);
-	assert.deepEqual(Object.keys(times).sort(), [first.root, second.root].sort(), "each root records its own harvest time");
-	assert.equal(keptWordsText(workspace).split("\n").filter((line) => line === "rootaword").length, 1, "rootaword is not added twice");
-});
-
-test("a later harvest reads only the Correction log records since that root's last harvest", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
-	const seededTime = daysAgo(8);
-	writeFileSync(harvestState(workspace), `${JSON.stringify({ [root]: seededTime }, null, 2)}\n`);
-	writeCorrectionLog(workspace, [
-		{ time: daysAgo(9), changes: [{ from: "beforewordx", to: "orbit" }] },
-		{ time: daysAgo(1), changes: [{ from: "afterwordx", to: "orbit" }] },
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the beforewordx and afterwordx are ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "afterwordx");
-	await waitFor(
-		() => {
-			try {
-				return harvestTimes(workspace)[root] !== seededTime;
-			} catch {
-				return false;
-			}
-		},
-		"the harvest to record its time",
-	);
-
-	assert.equal(keptWordsText(workspace).includes("beforewordx"), false, "a word changed before the last harvest is not read again");
-	assert.match(
-		harvestTimes(workspace)[root] ?? "",
-		/^\d{4}-\d{2}-\d{2}T/,
-		"the root's harvest time is recorded anew",
-	);
-	assert.notEqual(harvestTimes(workspace)[root], seededTime, "the recorded time moved from the seeded week ago");
-});
-
-test("Dictionary words, Kept words and Undone changes are never harvest candidates", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeKeptWords(workspace, "herdr\n");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "form", to: "from" },
-				{ from: "herdr", to: "header" },
-				{ from: "undonewordx", to: "orbit", undone: "kept word" },
-				{ from: "zorbix", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "assistant.jsonl", [
-		{ role: "assistant", text: "the form and herdr and undonewordx and zorbix are ready" },
-	]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "zorbix");
-
-	const keptLines = keptWordsText(workspace)
-		.split("\n")
-		.filter((line) => line.length > 0 && !line.startsWith("#"));
-
-	assert.deepEqual(keptLines, ["herdr", "zorbix"], "only the genuine candidate joins the words already kept");
-});
-
-test("a harvest that fails leaves the last-harvest time unchanged and ends quietly", async () => {
-	const workspace = makeWorkspace();
-	const { root } = makeSessionsRoot(workspace, "sessions");
-	const seededState = `${JSON.stringify({ [root]: daysAgo(8) }, null, 2)}\n`;
-	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
-	writeFileSync(harvestState(workspace), seededState);
-	// The Kept words list as a directory cannot be read or appended to, so the harvest fails.
-	mkdirSync(keptWordsList(workspace), { recursive: true });
-	writeCorrectionLog(workspace, [{ time: daysAgo(1), changes: [{ from: "zorbix", to: "orbit" }] }]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
-	const pi = fakePi(async () => ({ stdout: "./seeded-project/assistant.jsonl\n", stderr: "", code: 0, killed: false }));
-
-	// Awaiting the harvest itself is the settled point: it resolves rather than rejecting, so a
-	// caller that launches it unawaited on session_start is never disturbed by the failure.
-	await runWeeklyHarvest(pi, root, keptWordsList(workspace));
-
-	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged after the failure");
-});
-
-test("a capitalisation-only fix never joins the Kept words list, even when an agent wrote the word as typed", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	// github to GitHub and zorbixx to Zorbixx differ only in case: the Boss keeps those fixes,
-	// so keeping the typed word would undo every later fix of the same word.
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "github", to: "GitHub" },
-				{ from: "zorbixx", to: "Zorbixx" },
-			],
-		},
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the github and zorbixx and GitHub are ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	// The harvest records its time only after it has searched, so this settles the pass.
-	await waitForHarvestTime(workspace, root);
-
-	assert.equal(keptWordsText(workspace).includes("github"), false, "a capitalisation-only fix does not keep github");
-	assert.equal(keptWordsText(workspace).includes("zorbixx"), false, "a capitalisation-only fix does not keep zorbixx");
-});
-
-test("a differently-cased word in an assistant message does not accept the word as typed", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [{ time: daysAgo(30), changes: [{ from: "zorbix", to: "orbit" }] }]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the ZORBIX is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForHarvestTime(workspace, root);
-
-	assert.equal(keptWordsText(workspace).includes("zorbix"), false, "ZORBIX written by an agent does not keep the typed zorbix");
-});
-
-test("a harvest over many candidates adds every word an agent wrote", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	const words = Array.from({ length: 200 }, (_unused, index) => `candidateword${index}`);
-	writeCorrectionLog(workspace, [
-		{ time: daysAgo(30), changes: words.map((word) => ({ from: word, to: "orbit" })) },
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: words.join(" and ") }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForHarvestTime(workspace, root);
-
-	const keptLines = keptWordsText(workspace)
-		.split("\n")
-		.filter((line) => line.length > 0 && !line.startsWith("#"));
-
-	assert.deepEqual(keptLines, words, "every candidate an agent wrote joins, in Correction log order");
-});
-
-test("a harvest that reaches its time limit part-way keeps the words it already accepted and records no time", async () => {
-	const workspace = makeWorkspace();
-	const { root } = makeSessionsRoot(workspace, "sessions");
-	const seededState = `${JSON.stringify({ [root]: daysAgo(8) }, null, 2)}\n`;
-	mkdirSync(dirname(harvestState(workspace)), { recursive: true });
-	writeFileSync(harvestState(workspace), seededState);
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(1),
-			changes: [
-				{ from: "firstwordx", to: "orbit" },
-				{ from: "secondwordx", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "first.jsonl", [{ role: "assistant", text: "the firstwordx is ready" }]);
-
-	// The second session file buries its only assistant writing of secondwordx after a long run
-	// of lines naming it in user messages, so the pass reaches its limit while reading it.
-	const folder = join(root, "seeded-project");
-
-	const fillerLine = JSON.stringify({
-		type: "message",
-		id: "filler",
-		parentId: null,
-		timestamp: daysAgo(1),
-		message: { role: "user", content: "please check secondwordx, assistant, in the long filler text that follows here" },
-	});
-
-	const filler = Array.from({ length: 400_000 }, () => fillerLine).join("\n");
-
-	const buried = JSON.stringify({
-		type: "message",
-		id: "buried",
-		parentId: null,
-		timestamp: daysAgo(1),
-		message: { role: "assistant", content: [{ type: "text", text: "the secondwordx is ready" }] },
-	});
-
-	writeFileSync(join(folder, "second.jsonl"), `${filler}\n${buried}\n`);
-
-	// Ripgrep at pi's edge, answering at once with both files: the limit, not the search, ends
-	// the pass. The budget is a hundred and fifty milliseconds where ten seconds is the
-	// harvest's own limit, passed in so the test need not wait the ten out. The Dictionary,
-	// loaded once per pi process, is warmed first so its load is not charged to the budget.
-	await loadKnownWords([], keptWordsList(workspace));
-
-	const pi = fakePi(async () => ({
-		stdout: "./seeded-project/first.jsonl\n./seeded-project/second.jsonl\n",
-		stderr: "",
-		code: 0,
-		killed: false,
-	}));
-
-	await runWeeklyHarvest(pi, root, keptWordsList(workspace), 150);
-
-	assert.equal(keptWordsText(workspace).includes("firstwordx"), true, "the word accepted before the limit joins the Kept words list");
-	assert.equal(keptWordsText(workspace).includes("secondwordx"), false, "the word past the limit does not join");
-	assert.equal(readFileSync(harvestState(workspace), "utf8"), seededState, "the recorded harvest time is unchanged when the limit is reached");
-});
-
-test("an assistant message quoting the Boss's typo does not harvest it, and the same name written bare does", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "quotedwordx", to: "orbit" },
-				{ from: "barewordx", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "quoting.jsonl", [{ role: "assistant", text: 'the boss typed "quotedwordx" yesterday' }]);
-	writeSessionFile(root, "bare.jsonl", [{ role: "assistant", text: "the barewordx is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "barewordx");
-	await waitForHarvestTime(workspace, root);
-
-	assert.equal(keptWordsText(workspace).includes("quotedwordx"), false, "a typo an agent only quoted never joins");
-	assert.equal(keptWordsText(workspace).split("\n").includes("barewordx"), true, "the word an agent wrote bare joins");
-});
-
-test("a word an assistant wrote only bare in a session file under a worktrees path never joins, and the same kind of name in a conversational session does", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "literalworktreeword", to: "orbit" },
-				{ from: "flattenedworktreeword", to: "orbit" },
-				{ from: "conversationalword", to: "orbit" },
-			],
-		},
-	]);
-	// A build Run session lives under a worktrees path: it quotes its Bead and Spec and holds
-	// test fixtures, so an assistant writing a candidate bare there is repeating Run text, not
-	// conversing. Pi names a worktree working directory's session folder by flattening its
-	// path, so that folder holds -worktrees- where a literal worktrees folder holds a segment.
-	writeSessionFileAt(root, join("worktrees", "archon", "task", "run.jsonl"), [{ role: "assistant", text: "the literalworktreeword is ready" }]);
-	writeSessionFileAt(root, join("--seeded-project-worktrees-archon-task--", "run.jsonl"), [{ role: "assistant", text: "the flattenedworktreeword is ready" }]);
-	writeSessionFile(root, "bare.jsonl", [{ role: "assistant", text: "the conversationalword is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "conversationalword");
-	await waitForHarvestTime(workspace, root);
-
-	assert.equal(keptWordsText(workspace).includes("literalworktreeword"), false, "a name written bare only under a literal worktrees path never joins");
-	assert.equal(keptWordsText(workspace).includes("flattenedworktreeword"), false, "a name written bare only in a build Run session folder never joins");
-	assert.equal(keptWordsText(workspace).split("\n").includes("conversationalword"), true, "the same kind of name written bare in a conversational session joins");
-});
-
-test("a word an assistant wrote only inside curly quotes, inline code or a code fence never joins", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "curlywordx", to: "orbit" },
-				{ from: "inlinewordx", to: "orbit" },
-				{ from: "fencewordx", to: "orbit" },
-				{ from: "settlewordx", to: "orbit" },
-			],
-		},
-	]);
-	const text = "the \u201ccurlywordx\u201d and `inlinewordx` are ready\n```\nfencewordx\n```\nthe settlewordx is ready";
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "settlewordx");
-	await waitForHarvestTime(workspace, root);
-
-	for (const word of ["curlywordx", "inlinewordx", "fencewordx"]) {
-		assert.equal(keptWordsText(workspace).includes(word), false, `${word} written only in a quoted span never joins`);
+	for (let waited = 0; waited < 20 && !existsSync(harvestStatePath); waited += 1) {
+		await new Promise((resolve) => {
+			setTimeout(resolve, 100);
+		});
 	}
-});
 
-test("a word an assistant wrote only in a tool call argument never joins", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "toolargwordx", to: "orbit" },
-				{ from: "textwordx", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "args.jsonl", [{ role: "assistant", text: "grep toolargwordx sessions", toolCall: true }]);
-	writeSessionFile(root, "text.jsonl", [{ role: "assistant", text: "the textwordx is ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "textwordx");
-	await waitForHarvestTime(workspace, root);
-
-	assert.equal(keptWordsText(workspace).includes("toolargwordx"), false, "a word only in a tool call argument never joins");
-});
-
-test("a candidate holding an apostrophe never joins, so grammar fixes stay fixable", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "it's", to: "its" },
-				{ from: "cook's", to: "Cock's" },
-				{ from: "plainwordx", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the it's and cook's and plainwordx are ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "plainwordx");
-	await waitForHarvestTime(workspace, root);
-
-	const keptLines = keptWordsText(workspace).split("\n");
-	assert.equal(keptLines.includes("it's"), false, "it's stays fixable");
-	assert.equal(keptLines.includes("cook's"), false, "cook's stays hand-added only");
-});
-
-test("a candidate shorter than four letters never joins", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [
-		{
-			time: daysAgo(30),
-			changes: [
-				{ from: "teh", to: "the" },
-				{ from: "zqx", to: "orbit" },
-				{ from: "longwordx", to: "orbit" },
-			],
-		},
-	]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the teh and zqx and longwordx are ready" }]);
-
-	await runInteractiveSession(workspace, "fix teh parser", {
-		sessionDir,
-		env: { PROMPTERIZE_TEST_FIX_SUBSTITUTIONS: noSubstitutions },
-	});
-	await waitForKeptWord(workspace, "longwordx");
-	await waitForHarvestTime(workspace, root);
-
-	const keptLines = keptWordsText(workspace).split("\n");
-	assert.equal(keptLines.includes("teh"), false, "teh never joins");
-	assert.equal(keptLines.includes("zqx"), false, "a three-letter candidate never joins");
-});
-
-test("the harvest never delays a prompt, even when searching the sessions root is slow", async () => {
-	const workspace = makeWorkspace();
-	const { root, sessionDir } = makeSessionsRoot(workspace, "sessions");
-	writeCorrectionLog(workspace, [{ time: daysAgo(30), changes: [{ from: "zorbix", to: "orbit" }] }]);
-	writeSessionFile(root, "assistant.jsonl", [{ role: "assistant", text: "the zorbix is ready" }]);
-	// Ripgrep at the PATH's edge, standing in for a slow search: it answers nothing, slowly.
-	writeFileSync(join(workspace.bin, "rg"), "#!/bin/sh\nsleep 2\nexit 1\n");
-	chmodSync(join(workspace.bin, "rg"), 0o755);
-
-	const started = Date.now();
-	await runInteractiveSession(workspace, "*fix the parser", { sessionDir });
-	const waited = Date.now() - started;
-
-	assert.ok(waited < 1500, `the session and its prompt finished while the search was still running: ${waited}ms`);
-	const main = reached(workspace, "prompterize-test");
-	assert.equal(main.at(-1)?.messages.at(-1), "fix the parser", "the prompt reached the main model without waiting for the harvest");
+	assert.equal(existsSync(harvestStatePath), false, "no harvest state file is written at session start");
+	assert.equal(readFileSync(keptWordsFile(workspace), "utf8"), "herdr\n", "kept-words.txt on disk is left untouched");
 });
